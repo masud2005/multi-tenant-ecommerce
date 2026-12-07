@@ -62,7 +62,13 @@ const SECTION_COPY: Record<
   ],
 };
 
-export function LandingTemplateStudio({ onPreview }: { onPreview: (config: LandingConfig) => void }) {
+export function LandingTemplateStudio({
+  onPreview,
+  onDirtyChange,
+}: {
+  onPreview: (config: LandingConfig) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const { config, ready, save } = useLandingConfig();
   const [draft, setDraft] = useState<LandingConfig>(DEFAULT_LANDING_CONFIG);
   const [hydrated, setHydrated] = useState(false);
@@ -80,9 +86,28 @@ export function LandingTemplateStudio({ onPreview }: { onPreview: (config: Landi
     if (hydrated) onPreview(draft);
   }, [draft, hydrated, onPreview]);
 
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
   const commit = (next: LandingConfig) => {
     setDraft(next);
     setDirty(true);
+  };
+
+  const persistNow = async (next: LandingConfig, successMsg?: string) => {
+    setDraft(next);
+    setSaving(true);
+    try {
+      await save(next);
+      setDirty(false);
+      if (successMsg) toast.success(successMsg);
+    } catch (error) {
+      setDirty(true);
+      toast.error(error instanceof Error ? error.message : 'Could not save homepage changes.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const publish = async () => {
@@ -135,11 +160,11 @@ export function LandingTemplateStudio({ onPreview }: { onPreview: (config: Landi
   };
 
   const saveHeroSlides = (heroSlides: LandingHeroSlide[]) => {
-    commit({ ...draft, heroSlides });
+    void persistNow({ ...draft, heroSlides });
   };
 
   const savePromoImage = (patch: Pick<LandingConfig, 'promoImage' | 'promoImageAlt'>) => {
-    commit({ ...draft, ...patch });
+    void persistNow({ ...draft, ...patch });
   };
 
   if (editing) {

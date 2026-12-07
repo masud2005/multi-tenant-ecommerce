@@ -17,10 +17,12 @@ import {
   LandingTemplateStudio,
 } from '@/components/dashboard/theme';
 import { cn } from '@/utils/cn';
-import type { LandingConfig } from '@/lib/landing-config';
+import { useTenant } from '@/contexts/TenantContext';
+import { normalizeLandingConfig, type LandingConfig } from '@/lib/landing-config';
 import type { TenantTheme, ThemeSection, ThemeVersion } from '@/types/theme';
 
 export default function AdminThemePage() {
+  const { refetchTenant } = useTenant();
   const [theme, setTheme] = useState<TenantTheme | null>(null);
   const [activeTab, setActiveTab] = useState<'styling' | 'landing'>('landing');
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
@@ -29,6 +31,7 @@ export default function AdminThemePage() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
   const [dirty, setDirty] = useState<boolean>(false);
+  const [landingDirty, setLandingDirty] = useState<boolean>(false);
   const [homepagePreview, setHomepagePreview] = useState<LandingConfig>();
 
   // ─── Load theme data ───────────────────────────────────────────────────────────
@@ -123,6 +126,18 @@ export default function AdminThemePage() {
           return;
         }
         setDirty(false);
+      }
+
+      if (homepagePreview && landingDirty) {
+        const landingRes = await themeService.updateLanding(
+          normalizeLandingConfig(homepagePreview)
+        );
+        if (!landingRes?.success) {
+          toast.error('Failed to publish homepage settings. Please try again.');
+          return;
+        }
+        setLandingDirty(false);
+        await refetchTenant();
       }
 
       const res = await themeService.publishTheme(theme.id);
@@ -320,7 +335,10 @@ export default function AdminThemePage() {
             )}
 
             <div hidden={activeTab !== 'landing'}>
-              <LandingTemplateStudio onPreview={setHomepagePreview} />
+              <LandingTemplateStudio
+                onPreview={setHomepagePreview}
+                onDirtyChange={setLandingDirty}
+              />
             </div>
 
             <p className="text-sm text-ink-muted">

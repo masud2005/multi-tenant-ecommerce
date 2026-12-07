@@ -27,6 +27,7 @@ import { MediaService } from './media.service';
 import { QueryMediaDto } from './dto/query-media.dto';
 import { CreateMediaDto } from './dto/create-media.dto';
 import { UpdateMediaDto } from './dto/update-media.dto';
+import { BulkDeleteMediaDto } from './dto/bulk-delete-media.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { RbacPermission } from '../../../common/decorators/rbac.decorator';
@@ -140,6 +141,21 @@ export class MediaController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.mediaService.updateMedia(id, dto, user.tenantId);
+  }
+
+  @Post('bulk-delete')
+  @RbacPermission('media', 'delete')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Delete multiple media assets from Cloudinary storage and database',
+  })
+  @ApiResponse({ status: 200, description: 'Media assets processed' })
+  async deleteMediaBulk(
+    @Body() dto: BulkDeleteMediaDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.mediaService.deleteMediaBulk(dto.ids, user.tenantId);
   }
 
   @Delete(':id')

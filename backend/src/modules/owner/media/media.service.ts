@@ -389,7 +389,46 @@ export class MediaService {
     return ResponseHelper.success(updated, 'Media asset updated successfully');
   }
 
-  // Delete media asset
+  // Delete a single asset from Cloudinary storage first, then from database
+  private async removeAssetFromStorageAndDb(existing: {
+    id: string;
+    name: string;
+    url: string;
+    usedIn: number;
+  }) {
+    if (existing.usedIn > 0) {
+      throw new BadRequestException(
+        'Cannot delete: this media asset is currently in use',
+      );
+    }
+
+    if (
+      existing.url?.includes('cloudinary.com') ||
+      existing.url?.includes('/upload/')
+    ) {
+      const resourceType =
+        this.storageService.inferResourceType(existing.url) || 'image';
+      const storageRes = await this.storageService.deleteFile(
+        existing.url,
+        resourceType,
+      );
+      if (
+        storageRes.result &&
+        storageRes.result !== 'ok' &&
+        storageRes.result !== 'not found'
+      ) {
+        throw new BadRequestException(
+          `Storage deletion failed (${storageRes.result})`,
+        );
+      }
+    }
+
+    await this.prisma.mediaAsset.delete({
+      where: { id: existing.id },
+    });
+  }
+
+  // Delete media asset (storage + database)
   async deleteMedia(id: string, tenantId?: string) {
     const targetTenantId = await this.resolveTenantId(tenantId);
 
@@ -401,26 +440,58 @@ export class MediaService {
       throw new NotFoundException('Media asset not found');
     }
 
-    await this.prisma.mediaAsset.delete({
-      where: { id: existing.id },
-    });
+    await this.removeAssetFromStorageAndDb(existing);
 
-    if (
-      existing.url?.includes('cloudinary.com') ||
-      existing.url?.includes('/upload/')
-    ) {
-      const resourceType =
-        this.storageService.inferResourceType(existing.url) || 'image';
-      this.storageService
-        .deleteFile(existing.url, resourceType)
-        .catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : 'cleanup failed';
-          this.logger.warn(
-            `Media DB deleted but Cloudinary cleanup failed for ${existing.id}: ${message}`,
-          );
-        });
+    return ResponseHelper.success(
+      { id: existing.id },
+      'Media asset deleted from storage and library',
+    );
+  }
+
+  // Bulk delete media assets (storage + database)
+  async deleteMediaBulk(ids: string[], tenantId?: string) {
+    const targetTenantId = await this.resolveTenantId(tenantId);
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('At least one media asset ID is required');
     }
 
-    return ResponseHelper.success(null, 'Media asset deleted successfully');
+    const assets = await this.prisma.mediaAsset.findMany({
+      where: { id: { in: uniqueIds }, tenantId: targetTenantId },
+    });
+
+    const deletedIds: string[] = [];
+    const failed: Array<{ id: string; name: string; reason: string }> = [];
+
+    for (const asset of assets) {
+      try {
+        await this.removeAssetFromStorageAndDb(asset);
+        deletedIds.push(asset.id);
+      } catch (err: unknown) {
+        failed.push({
+          id: asset.id,
+          name: asset.name,
+          reason: err instanceof Error ? err.message : 'Failed to delete asset',
+        });
+      }
+    }
+
+    if (deletedIds.length === 0 && failed.length > 0) {
+      throw new BadRequestException(
+        failed[0]?.reason || 'Could not delete selected media assets',
+      );
+    }
+
+    return ResponseHelper.success(
+      {
+        deletedIds,
+        failed,
+        deletedCount: deletedIds.length,
+        failedCount: failed.length,
+      },
+      failed.length > 0
+        ? `${deletedIds.length} deleted, ${failed.length} failed`
+        : `${deletedIds.length} image${deletedIds.length > 1 ? 's' : ''} deleted from storage and library`,
+    );
   }
 }

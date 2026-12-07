@@ -90,8 +90,12 @@ export interface UpdateStoreSettingsPayload {
 
 export const storeService = {
   // 1. Get public store info (for storefront Contact page, Footer, etc.)
-  async getPublicStoreInfo(): Promise<ApiResponse<Tenant>> {
-    return apiClient.get<ApiResponse<Tenant>>('/customer/store-info');
+  getPublicStoreInfo(signal?: AbortSignal): Promise<ApiResponse<Tenant>> {
+    return apiClient.get<ApiResponse<Tenant>>(
+      '/customer/store-info',
+      undefined,
+      signal,
+    );
   },
 
   async subscribeNewsletter(email: string): Promise<ApiResponse<{ subscribed: boolean }>> {

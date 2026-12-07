@@ -131,4 +131,66 @@ void describe('MediaService bulk upload', () => {
       NotFoundException,
     );
   });
+
+  void it('deletes from Cloudinary storage before deleting from database', async () => {
+    const order: string[] = [];
+    const prisma = {
+      tenant: { findFirst: () => Promise.resolve({ id: 'tenant-a' }) },
+      mediaAsset: {
+        findFirst: () =>
+          Promise.resolve({
+            id: 'm-1',
+            name: 'hero.jpg',
+            url: 'https://res.cloudinary.com/demo/image/upload/v1/store/tanti/media/hero.jpg',
+            usedIn: 0,
+          }),
+        delete: () => {
+          order.push('db');
+          return Promise.resolve({ id: 'm-1' });
+        },
+      },
+    };
+    const storage = {
+      inferResourceType: () => 'image' as const,
+      deleteFile: () => {
+        order.push('storage');
+        return Promise.resolve({
+          publicId: 'store/tanti/media/hero',
+          result: 'ok',
+        });
+      },
+    };
+
+    const service = new MediaService(prisma as never, storage as never);
+    await service.deleteMedia('m-1', 'tenant-a');
+    assert.deepEqual(order, ['storage', 'db']);
+  });
+
+  void it('aborts database deletion when Cloudinary storage deletion fails', async () => {
+    let dbDeleted = false;
+    const prisma = {
+      tenant: { findFirst: () => Promise.resolve({ id: 'tenant-a' }) },
+      mediaAsset: {
+        findFirst: () =>
+          Promise.resolve({
+            id: 'm-1',
+            name: 'hero.jpg',
+            url: 'https://res.cloudinary.com/demo/image/upload/v1/store/tanti/media/hero.jpg',
+            usedIn: 0,
+          }),
+        delete: () => {
+          dbDeleted = true;
+          return Promise.resolve({ id: 'm-1' });
+        },
+      },
+    };
+    const storage = {
+      inferResourceType: () => 'image' as const,
+      deleteFile: () => Promise.reject(new Error('Cloudinary error')),
+    };
+
+    const service = new MediaService(prisma as never, storage as never);
+    await assert.rejects(() => service.deleteMedia('m-1', 'tenant-a'));
+    assert.equal(dbDeleted, false);
+  });
 });
