@@ -179,8 +179,8 @@ class ApiClient {
     }
   }
 
-  get<T>(endpoint: string, headers?: HeadersInit) {
-    return this.request<T>(endpoint, { method: 'GET', headers });
+  get<T>(endpoint: string, headers?: HeadersInit, signal?: AbortSignal) {
+    return this.request<T>(endpoint, { method: 'GET', headers, signal });
   }
 
   post<T>(endpoint: string, body?: unknown, headers?: HeadersInit) {

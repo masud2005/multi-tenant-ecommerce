@@ -219,7 +219,7 @@ export class StorageService implements OnModuleInit {
         publicIdParts = publicIdParts.slice(1);
       }
 
-      const fullPathWithExt = publicIdParts.join('/');
+      const fullPathWithExt = decodeURIComponent(publicIdParts.join('/'));
       // Remove file extension
       const lastDot = fullPathWithExt.lastIndexOf('.');
       return lastDot !== -1
