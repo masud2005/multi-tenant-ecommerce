@@ -4,12 +4,13 @@
 import { asApiError } from '@/lib/api-error';
 import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
-import { Upload, AlertTriangle, Search, Loader2, RefreshCw, Trash2, CheckCircle2, Image as ImageIcon, Plus } from 'lucide-react';
+import { Upload, AlertTriangle, Search, Loader2, RefreshCw, Trash2, Check, Image as ImageIcon, Plus } from 'lucide-react';
 import { mediaService, type MediaAsset } from '@/services/media-service';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
 import { ModuleGate } from '@/components/dashboard/shared/ModuleGate';
 import { Drawer } from '@/components/ui/Drawer';
+import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/button';
 import { BulkMediaUploadModal } from '@/components/dashboard/admin/media/BulkMediaUploadModal';
@@ -25,8 +26,10 @@ export default function AdminMediaPage() {
   const [isSavingAlt, setIsSavingAlt] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Upload modal state
+  // Upload & delete modal state
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
 
   const [metrics, setMetrics] = useState({
     total: 0,
@@ -81,26 +84,63 @@ export default function AdminMediaPage() {
     }
   };
 
-  // Delete media asset
-  const handleDeleteMedia = async () => {
+  // Delete single or multiple media assets (from Cloudinary storage + database)
+  const executeDelete = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    try {
+      setIsDeleting(true);
+      if (ids.length === 1) {
+        await mediaService.deleteMedia(ids[0]);
+        setAssets((prev) => prev.filter((a) => a.id !== ids[0]));
+        setSelectedIds((prev) => prev.filter((id) => id !== ids[0]));
+        if (activeId === ids[0]) setActiveId(null);
+        toast.success('Image permanently deleted from storage and library');
+      } else {
+        const res = await mediaService.deleteMediaBulk(ids);
+        const deleted = res?.data?.deletedIds ?? [];
+        const failedCount = res?.data?.failedCount ?? 0;
+        const deletedSet = new Set(deleted);
+        setAssets((prev) => prev.filter((a) => !deletedSet.has(a.id)));
+        setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        if (activeId && deletedSet.has(activeId)) setActiveId(null);
+        if (failedCount > 0) {
+          toast.warning(`${deleted.length} deleted, ${failedCount} could not be deleted`);
+        } else {
+          toast.success(`${deleted.length} images permanently deleted from storage and library`);
+        }
+      }
+      setConfirmDeleteIds(null);
+      fetchMedia();
+    } catch (err: unknown) {
+      toast.error(
+        asApiError(err).response?.data?.message ||
+          asApiError(err).message ||
+          'Failed to delete media asset',
+      );
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDeleteMedia = () => {
     if (!active) return;
     if (active.usedIn > 0) {
       toast.error('Cannot delete: this media asset is referenced in catalog products');
       return;
     }
-    try {
-      setIsDeleting(true);
-      await mediaService.deleteMedia(active.id);
-      setAssets((prev) => prev.filter((a) => a.id !== active.id));
-      toast.success('Media asset removed from library');
-      setActiveId(null);
-      fetchMedia();
-    } catch (err: unknown) {
-      toast.error(asApiError(err).response?.data?.message || asApiError(err).message || 'Failed to delete media asset');
-    } finally {
-      setIsDeleting(false);
-    }
+    setConfirmDeleteIds([active.id]);
   };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const selectableAssets = assets.filter((a) => a.usedIn === 0);
+  const allSelected =
+    selectableAssets.length > 0 &&
+    selectableAssets.every((a) => selectedIds.includes(a.id));
 
   const closeUploadModal = () => {
     setUploadOpen(false);
@@ -179,6 +219,45 @@ export default function AdminMediaPage() {
           </div>
         </div>
 
+        {/* Bulk selection toolbar */}
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-3">
+              <span className="font-semibold text-ink">
+                {selectedIds.length} image{selectedIds.length > 1 ? 's' : ''} selected
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedIds(allSelected ? [] : selectableAssets.map((a) => a.id))
+                }
+                className="text-ink-muted hover:text-ink underline cursor-pointer"
+              >
+                {allSelected ? 'Deselect all' : `Select all unused (${selectableAssets.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="text-ink-muted hover:text-ink cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+            <GuardedButton
+              module="media"
+              action="delete"
+              size="sm"
+              variant="ghost"
+              disabled={isDeleting}
+              onClick={() => setConfirmDeleteIds(selectedIds)}
+              className="text-danger hover:bg-danger/10 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+              Delete Selected ({selectedIds.length})
+            </GuardedButton>
+          </div>
+        )}
+
         {/* Assets Grid */}
         {isLoading && assets.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
@@ -202,40 +281,95 @@ export default function AdminMediaPage() {
           </div>
         ) : (
           <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-            {assets.map((a) => (
-              <li key={a.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveId(a.id);
-                    setAlt(a.alt || '');
-                  }}
-                  className="group block w-full text-left cursor-pointer"
-                >
-                  <div className="relative overflow-hidden rounded-md border border-line bg-surface">
-                    <img
-                      src={a.url}
-                      alt={a.alt || a.name}
-                      className="aspect-square w-full object-cover transition-transform group-hover:scale-105"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/images/placeholder.svg';
+            {assets.map((a) => {
+              const isSelected = selectedIds.includes(a.id);
+              return (
+                <li key={a.id} className="group relative">
+                  <div
+                    className={cn(
+                      'relative overflow-hidden rounded-md border bg-surface transition-all',
+                      isSelected ? 'border-clay ring-2 ring-clay/30' : 'border-line',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveId(a.id);
+                        setAlt(a.alt || '');
                       }}
-                    />
+                      className="block w-full text-left cursor-pointer"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={a.url}
+                        alt={a.alt || a.name}
+                        className="aspect-square w-full object-cover transition-transform group-hover:scale-105"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).src = '/images/placeholder.svg';
+                        }}
+                      />
+                    </button>
+
+                    {/* Multi-select checkbox */}
+                    {a.usedIn === 0 && (
+                      <button
+                        type="button"
+                        aria-label={isSelected ? `Deselect ${a.name}` : `Select ${a.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelect(a.id);
+                        }}
+                        className={cn(
+                          'absolute left-2 top-2 flex h-5 w-5 items-center justify-center rounded border transition-all cursor-pointer',
+                          isSelected
+                            ? 'border-clay bg-clay text-white opacity-100'
+                            : 'border-white/80 bg-ink/50 text-white opacity-0 group-hover:opacity-100 focus:opacity-100',
+                        )}
+                      >
+                        {isSelected && <Check className="h-3.5 w-3.5" />}
+                      </button>
+                    )}
+
+                    {/* Quick delete button */}
+                    {a.usedIn === 0 && (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${a.name}`}
+                        title="Delete permanently"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteIds([a.id]);
+                        }}
+                        className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-md bg-ink/75 text-white opacity-0 transition-opacity hover:bg-danger group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
                     {!a.alt && (
-                      <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-amber-500/90 text-white px-1.5 py-0.5 text-xs font-medium">
+                      <span className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-amber-500/90 text-white px-1.5 py-0.5 text-[11px] font-medium">
                         <AlertTriangle className="h-3 w-3" aria-hidden /> No alt
                       </span>
                     )}
                   </div>
-                  <p className="mt-1.5 truncate text-sm font-medium text-ink group-hover:underline">
-                    {a.name}
-                  </p>
-                  <p className="text-xs text-ink-muted">
-                    {a.size} · {a.usedIn ? `Used in ${a.usedIn}` : 'Unused'}
-                  </p>
-                </button>
-              </li>
-            ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveId(a.id);
+                      setAlt(a.alt || '');
+                    }}
+                    className="block w-full text-left cursor-pointer"
+                  >
+                    <p className="mt-1.5 truncate text-sm font-medium text-ink group-hover:underline">
+                      {a.name}
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      {a.size} · {a.usedIn ? `Used in ${a.usedIn}` : 'Unused'}
+                    </p>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
 
@@ -309,6 +443,54 @@ export default function AdminMediaPage() {
           onClose={closeUploadModal}
           onUploaded={fetchMedia}
         />
+
+        {/* Delete Confirmation Modal */}
+        <Modal
+          open={Boolean(confirmDeleteIds && confirmDeleteIds.length > 0)}
+          onClose={() => !isDeleting && setConfirmDeleteIds(null)}
+          title={
+            confirmDeleteIds && confirmDeleteIds.length > 1
+              ? `Delete ${confirmDeleteIds.length} images?`
+              : 'Delete media asset?'
+          }
+          description="This will permanently delete the image file from both Cloudinary storage and your Media Library. This action cannot be undone."
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={isDeleting}
+                onClick={() => setConfirmDeleteIds(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => confirmDeleteIds && void executeDelete(confirmDeleteIds)}
+                className="bg-danger text-white hover:bg-danger/90 cursor-pointer"
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
+                    Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-4 w-4 mr-1.5" />
+                    Delete Permanently
+                  </>
+                )}
+              </Button>
+            </>
+          }
+        >
+          <p className="text-xs text-ink-muted">
+            {confirmDeleteIds && confirmDeleteIds.length > 1
+              ? `${confirmDeleteIds.length} selected images will be removed from cloud storage and the database.`
+              : 'The selected image will be removed from cloud storage and the database.'}
+          </p>
+        </Modal>
       </div>
     </ModuleGate>
   );

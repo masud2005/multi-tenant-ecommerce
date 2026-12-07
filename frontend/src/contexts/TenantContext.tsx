@@ -30,6 +30,10 @@ const EMPTY_TENANT: Tenant = {
   contact: { email: '', phone: '', address: '' },
 };
 
+type TenantLoadError = 'timeout' | 'unavailable';
+
+const TENANT_INFO_TIMEOUT_MS = 10_000;
+
 interface PublicStoreInfo {
   landingConfig?: unknown;
   id?: string;
@@ -61,6 +65,7 @@ export interface TenantContextValue {
   shipping: StoreShippingSettings | null;
   isSuspended: boolean;
   isLoading: boolean;
+  loadError: TenantLoadError | null;
   formatPrice: (amount: number) => string;
   hasModule: (moduleKey: keyof TenantModules) => boolean;
   refetchTenant: () => Promise<void>;
@@ -76,15 +81,34 @@ export function TenantProvider({
   const [liveTenant, setLiveTenant] = useState<Tenant | null>(null);
   // Start loading so storefront never flashes mock announcement before API.
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<TenantLoadError | null>(null);
 
   const fallbackTenant = EMPTY_TENANT;
 
-  const fetchTenantData = useCallback(async () => {
+  const fetchTenantData = useCallback(async (effectSignal?: AbortSignal) => {
+    if (effectSignal?.aborted) return;
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, TENANT_INFO_TIMEOUT_MS);
+    const abortRequest = () => controller.abort();
+    effectSignal?.addEventListener('abort', abortRequest, { once: true });
+
     try {
-      setIsLoading(true);
-      const res = await storeService.getPublicStoreInfo();
-      if (res && res.data) {
+      const res = await storeService.getPublicStoreInfo(controller.signal);
+      if (effectSignal?.aborted) return;
+
+      if (res?.data) {
         const raw = res.data as unknown as PublicStoreInfo;
+        if (!raw.id) {
+          setLiveTenant(null);
+          setLoadError('unavailable');
+          return;
+        }
+
         const mapped: Tenant = {
           id: raw.id || '',
           landingConfig: raw.landingConfig,
@@ -139,18 +163,30 @@ export function TenantProvider({
           shipping: parseStoreShipping(raw.settings?.shipping),
         };
         setLiveTenant(mapped);
+        setLoadError(null);
       } else {
         setLiveTenant(null);
+        setLoadError('unavailable');
       }
     } catch {
+      if (effectSignal?.aborted) return;
       setLiveTenant(null);
+      setLoadError(timedOut ? 'timeout' : 'unavailable');
     } finally {
-      setIsLoading(false);
+      clearTimeout(timeoutId);
+      effectSignal?.removeEventListener('abort', abortRequest);
+      if (!effectSignal?.aborted) setIsLoading(false);
     }
   }, [fallbackTenant]);
 
   useEffect(() => {
-    void fetchTenantData();
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) {
+        void fetchTenantData(controller.signal);
+      }
+    });
+    return () => controller.abort();
   }, [fetchTenantData]);
 
   const activeTenant = liveTenant ?? EMPTY_TENANT;
@@ -168,7 +204,7 @@ export function TenantProvider({
         ? `${symbol}${formattedNum}`
         : `${formattedNum} ${symbol}`;
     },
-    [activeTenant.currency]
+    [activeTenant.currency, activeTenant.id]
   );
 
   const hasModule = useCallback(
@@ -179,6 +215,8 @@ export function TenantProvider({
   );
 
   const refetchTenant = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
     await fetchTenantData();
   }, [fetchTenantData]);
 
@@ -190,6 +228,7 @@ export function TenantProvider({
       shipping,
       isSuspended,
       isLoading,
+      loadError,
       formatPrice,
       hasModule,
       refetchTenant,
@@ -199,6 +238,7 @@ export function TenantProvider({
       shipping,
       isSuspended,
       isLoading,
+      loadError,
       formatPrice,
       hasModule,
       refetchTenant,

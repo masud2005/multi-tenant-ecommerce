@@ -78,6 +78,8 @@ export function AuthPageEditorDrawer({
   const subtitleLabel = mode === 'sign-in' ? 'Sign in subtitle' : 'Sign up subtitle';
   const titleValue = mode === 'sign-in' ? form.signInTitle : form.signUpTitle;
   const subtitleValue = mode === 'sign-in' ? form.signInSubtitle : form.signUpSubtitle;
+  const captionValue = mode === 'sign-in' ? form.signInCaption : form.signUpCaption;
+  const imageValue = mode === 'sign-in' ? form.signInImageUrl : form.signUpImageUrl;
 
   return (
     <Drawer
@@ -150,20 +152,40 @@ export function AuthPageEditorDrawer({
               }
             />
             <Input
-              label="Image caption"
-              value={form.caption}
+              label={mode === 'sign-in' ? 'Sign in image caption' : 'Sign up image caption'}
+              value={captionValue}
               disabled={loading || saving}
-              hint="Shown under the image on both sign in and sign up."
-              onChange={(e) => setForm({ ...form, caption: e.target.value })}
+              hint={
+                mode === 'sign-in'
+                  ? 'Shown over the image on the sign in page (/login).'
+                  : 'Shown over the image on the sign up page (/register).'
+              }
+              onChange={(e) =>
+                setForm(
+                  mode === 'sign-in'
+                    ? { ...form, signInCaption: e.target.value }
+                    : { ...form, signUpCaption: e.target.value },
+                )
+              }
             />
             <ImageUploadField
-              label="Side image"
-              value={form.imageUrl}
-              onChange={(url) => setForm({ ...form, imageUrl: url })}
+              label={mode === 'sign-in' ? 'Sign in side image' : 'Sign up side image'}
+              value={imageValue}
+              onChange={(url) =>
+                setForm(
+                  mode === 'sign-in'
+                    ? { ...form, signInImageUrl: url }
+                    : { ...form, signUpImageUrl: url },
+                )
+              }
               showAlt={false}
               aspectClassName="aspect-[4/5] max-w-sm"
               disabled={loading || saving}
-              hint="Used on the right side of both sign in and sign up."
+              hint={
+                mode === 'sign-in'
+                  ? 'Used exclusively on the right side of the sign in page.'
+                  : 'Used exclusively on the right side of the sign up page.'
+              }
             />
           </>
         )}

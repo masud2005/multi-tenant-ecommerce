@@ -121,5 +121,17 @@ export const mediaService = {
   async deleteMedia(id: string): Promise<ApiResponse<{ id?: string }>> {
     return await apiClient.delete<ApiResponse<{ id?: string }>>(`/owner/media/${encodeURIComponent(id)}`);
   },
+
+  // Bulk delete media assets from storage and database
+  async deleteMediaBulk(ids: string[]): Promise<
+    ApiResponse<{
+      deletedIds: string[];
+      failed: Array<{ id: string; name: string; reason: string }>;
+      deletedCount: number;
+      failedCount: number;
+    }>
+  > {
+    return await apiClient.post('/owner/media/bulk-delete', { ids });
+  },
 };
 
