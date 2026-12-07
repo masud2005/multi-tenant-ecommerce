@@ -34,8 +34,18 @@ export function AuthLayout({
       ? authPage.signInSubtitle
       : authPage.signUpSubtitle
     : subtitle;
-  const imageUrl = authPage.imageUrl;
-  const caption = authPage.caption;
+  const imageUrl =
+    mode === 'sign-up'
+      ? authPage.signUpImageUrl
+      : mode === 'sign-in'
+        ? authPage.signInImageUrl
+        : authPage.signInImageUrl || authPage.imageUrl;
+  const caption =
+    mode === 'sign-up'
+      ? authPage.signUpCaption
+      : mode === 'sign-in'
+        ? authPage.signInCaption
+        : authPage.signInCaption || authPage.caption;
 
   return (
     <div className="grid min-h-screen w-full bg-canvas lg:grid-cols-2">
