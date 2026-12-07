@@ -72,15 +72,19 @@ export function ProductTable({
                 isSelected && 'bg-clay-soft/40'
               )}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={p.images[0] || 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80'}
-                alt=""
-                onError={(e) => {
-                  e.currentTarget.src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80';
-                }}
-                className="h-12 w-10 rounded object-cover shrink-0 bg-subtle"
-              />
+              {p.images[0] ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={p.images[0]}
+                  alt=""
+                  onError={(e) => {
+                    e.currentTarget.hidden = true;
+                  }}
+                  className="h-12 w-10 rounded object-cover shrink-0 bg-subtle"
+                />
+              ) : (
+                <span className="h-12 w-10 rounded shrink-0 bg-subtle" />
+              )}
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-ink truncate">{p.title}</p>
                 <p className="text-xs text-ink-muted mt-0.5">
@@ -147,15 +151,19 @@ export function ProductTable({
                   {/* Product Title & Thumbnail */}
                   <td className="px-4 py-3 align-middle">
                     <span className="flex items-center gap-3">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={p.images[0] || 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80'}
-                        alt=""
-                        onError={(e) => {
-                          e.currentTarget.src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80';
-                        }}
-                        className="h-11 w-9 rounded object-cover shrink-0 bg-subtle"
-                      />
+                      {p.images[0] ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={p.images[0]}
+                          alt=""
+                          onError={(e) => {
+                            e.currentTarget.hidden = true;
+                          }}
+                          className="h-11 w-9 rounded object-cover shrink-0 bg-subtle"
+                        />
+                      ) : (
+                        <span className="h-11 w-9 rounded shrink-0 bg-subtle" />
+                      )}
                       <span className="min-w-0">
                         <span className="block font-medium text-ink truncate">{p.title}</span>
                         <span className="block text-xs text-ink-muted">

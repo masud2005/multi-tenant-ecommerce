@@ -127,11 +127,13 @@ export class OtpService {
 
       if (String(updatedUser.role) === 'CUSTOMER') {
         try {
-          const defaultTenant = await this.prisma.tenant.findFirst({
-            where: { deletedAt: null },
-            orderBy: { createdAt: 'asc' },
-            select: { id: true },
-          });
+          const defaultTenant = meta?.tenantId
+            ? { id: meta.tenantId }
+            : await this.prisma.tenant.findFirst({
+                where: { deletedAt: null },
+                orderBy: { createdAt: 'asc' },
+                select: { id: true },
+              });
           if (defaultTenant) {
             await this.prisma.customerLoginLog.create({
               data: {
@@ -151,6 +153,7 @@ export class OtpService {
         email: updatedUser.email,
         name: updatedUser.name || 'User',
         role: updatedUser.role,
+        tenantId: meta?.tenantId,
       };
       const { accessToken, refreshToken } =
         await this.sessionService.issueTokens(payload, meta);

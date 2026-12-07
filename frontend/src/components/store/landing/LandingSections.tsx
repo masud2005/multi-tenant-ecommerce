@@ -401,6 +401,9 @@ function PromoSection({ config, model, design }: SectionProps) {
   if ((model.isCollectionsLoading || model.isProductsLoading) && !model.promoImage) {
     return <PromoSkeleton design={design} />;
   }
+  if (!config.promoTitle && !config.promoSubtitle && !config.promoCta && !config.promoImage) {
+    return null;
+  }
 
   if (design === 'aside') {
     return (

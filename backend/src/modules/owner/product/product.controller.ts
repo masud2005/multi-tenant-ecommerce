@@ -25,6 +25,7 @@ import { ProductService } from './product.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { QueryProductDto } from './dto/query-product.dto';
+import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
@@ -70,6 +71,7 @@ export class ProductController {
   }
 
   @Get()
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
@@ -86,6 +88,7 @@ export class ProductController {
   }
 
   @Get(':idOrSlug')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get single product details by ID or Slug' })
   @ApiResponse({
@@ -103,6 +106,7 @@ export class ProductController {
   }
 
   @Patch(':idOrSlug')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(FilesInterceptor('images', 10))
   @ApiConsumes('multipart/form-data')
@@ -126,6 +130,7 @@ export class ProductController {
   }
 
   @Delete(':idOrSlug')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete product by ID or Slug' })
   @ApiResponse({ status: 200, description: 'Product deleted successfully' })

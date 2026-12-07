@@ -803,40 +803,8 @@ export const areasByDistrict: Record<string, string[]> = {
 };
 
 export function areasFor(district: string): string[] {
-  return areasByDistrict[district] ?? ['Sadar', 'Municipality', 'Other'];
+  return areasByDistrict[district] ?? [];
 }
-
-export interface ShippingMethod {
-  id: string;
-  name: string;
-  description: string;
-  eta: string;
-  price: (district: string, subtotal: number) => number;
-  available: (district: string) => boolean;
-}
-
-/**
- * @deprecated Use Admin → Shipping via `useTenant().shipping` / `utils/store-shipping`.
- * Kept only for type shape compatibility; prices are not storefront source of truth.
- */
-export const shippingMethods: ShippingMethod[] = [
-  {
-    id: 'standard',
-    name: 'Home delivery',
-    description: 'Configured in Admin → Shipping',
-    eta: '',
-    price: () => 0,
-    available: () => true,
-  },
-  {
-    id: 'pickup',
-    name: 'Store pickup',
-    description: 'Collect directly from our store / shop (Free)',
-    eta: '',
-    price: () => 0,
-    available: () => true,
-  },
-];
 
 export const paymentMethods: { id: PaymentMethod; name: string; description: string; color: string; short: string }[] = [
   { id: 'cod', name: 'Cash on delivery', description: 'Pay when your order arrives at your doorstep', color: '#1C1A17', short: '৳' },
@@ -856,13 +824,6 @@ export interface Coupon {
 
 /** Empty — coupons come from backend discount API only. */
 export const coupons: Coupon[] = [];
-
-export const shippingZones = [
-  { id: 'z1', name: 'Inside Dhaka', districts: ['Dhaka'], rates: [{ name: 'Standard', rule: 'Flat ৳70 · Free over ৳2,500', price: 70 }, { name: 'Express', rule: 'Flat', price: 150 }] },
-  { id: 'z2', name: 'Dhaka suburbs', districts: ['Gazipur', 'Narayanganj'], rates: [{ name: 'Standard', rule: 'Flat', price: 100 }] },
-  { id: 'z3', name: 'Outside Dhaka', districts: ['All other districts (61)'], rates: [{ name: 'Standard', rule: 'Up to 1 kg ৳130 · +৳20 per extra kg', price: 130 }] },
-  { id: 'z4', name: 'Store pickup', districts: ['Dhanmondi 27 flagship'], rates: [{ name: 'Pickup', rule: 'Free', price: 0 }] },
-];
 
 /** Courier name options for manual fulfillment (no live success-rate API). */
 export const couriers = [

@@ -1,7 +1,14 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
-import { mergeStoreShippingDefaults } from '../../../common/constants/shipping.constant';
+import {
+  CreateProductAlertDto,
+  SubscribeNewsletterDto,
+} from './dto/store-engagement.dto';
 
 function jsonText(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -12,30 +19,12 @@ export class StoreService {
   constructor(private readonly prisma: PrismaService) {}
 
   // 1. Fetch public store identity, branding, and contact details
-  async getPublicStoreInfo(tenantIdOrSlug?: string) {
-    let tenant = null;
+  async getPublicStoreInfo(tenantId?: string) {
+    if (!tenantId) throw new NotFoundException('Store information not found');
 
-    if (tenantIdOrSlug && tenantIdOrSlug.trim().length > 0) {
-      const identifier = tenantIdOrSlug.trim();
-      tenant = await this.prisma.tenant.findFirst({
-        where: {
-          OR: [
-            { id: identifier },
-            { slug: identifier },
-            { domain: identifier },
-            { customDomain: identifier },
-          ],
-          deletedAt: null,
-        },
-      });
-    }
-
-    if (!tenant) {
-      tenant = await this.prisma.tenant.findFirst({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-      });
-    }
+    const tenant = await this.prisma.tenant.findFirst({
+      where: { id: tenantId, status: 'ACTIVE', deletedAt: null },
+    });
 
     if (!tenant) {
       throw new NotFoundException('Store information not found');
@@ -63,16 +52,16 @@ export class StoreService {
     };
 
     const existingSettings = (tenant.settings as Record<string, unknown>) || {};
-    const settings = {
-      ...existingSettings,
-      shipping: mergeStoreShippingDefaults(
-        (existingSettings.shipping as Record<string, unknown>) || {},
-      ),
-    };
+    const settings = existingSettings;
 
     const publicData = {
       id: tenant.id,
       name: tenant.name,
+      domain: tenant.domain,
+      customDomain: tenant.customDomain,
+      plan: tenant.plan,
+      planState: tenant.planState,
+      landingConfig: tenant.landingConfig,
       slug: tenant.slug,
       tagline: tenant.tagline || null,
       logo: tenant.logo || null,
@@ -92,6 +81,116 @@ export class StoreService {
     return ResponseHelper.success(
       publicData,
       'Public store information retrieved successfully',
+    );
+  }
+
+  async subscribeNewsletter(
+    tenantId: string | undefined,
+    dto: SubscribeNewsletterDto,
+  ) {
+    if (!tenantId) throw new NotFoundException('Store information not found');
+
+    const email = dto.email.trim().toLowerCase();
+    const existing = await this.prisma.customerProfile.findUnique({
+      where: { tenantId_email: { tenantId, email } },
+      select: { id: true, tags: true },
+    });
+
+    if (existing) {
+      const nextTags = existing.tags.includes('newsletter')
+        ? existing.tags
+        : [...existing.tags, 'newsletter'];
+      await this.prisma.customerProfile.update({
+        where: { id: existing.id },
+        data: { marketingConsent: true, tags: nextTags, deletedAt: null },
+      });
+    } else {
+      const fallbackName = email.split('@')[0] || 'Subscriber';
+      await this.prisma.customerProfile.create({
+        data: {
+          tenantId,
+          email,
+          name: fallbackName,
+          marketingConsent: true,
+          tags: ['newsletter'],
+        },
+      });
+    }
+
+    return ResponseHelper.success(
+      { subscribed: true },
+      'Subscribed to store updates',
+    );
+  }
+
+  async createProductAlert(
+    tenantId: string | undefined,
+    dto: CreateProductAlertDto,
+  ) {
+    if (!tenantId) throw new NotFoundException('Store information not found');
+
+    const product = await this.prisma.product.findFirst({
+      where: {
+        id: dto.productId,
+        tenantId,
+        status: 'PUBLISHED',
+        deletedAt: null,
+      },
+      select: { id: true, title: true, slug: true },
+    });
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    const contact = dto.contact.trim();
+    const isEmail = /^\S+@\S+\.\S+$/.test(contact);
+    const normalizedPhone = contact
+      .replace(/[\s()-]/g, '')
+      .replace(/^\+?880/, '0');
+    const isPhone = /^01[3-9]\d{8}$/.test(normalizedPhone);
+    if (!isEmail && !isPhone) {
+      throw new BadRequestException(
+        'Enter a valid email address or mobile number',
+      );
+    }
+
+    const existingCustomer = isEmail
+      ? await this.prisma.customerProfile.findUnique({
+          where: {
+            tenantId_email: { tenantId, email: contact.toLowerCase() },
+          },
+          select: { id: true },
+        })
+      : await this.prisma.customerProfile.findFirst({
+          where: { tenantId, phone: normalizedPhone, deletedAt: null },
+          select: { id: true },
+        });
+
+    const variantInfo = [dto.color, dto.size].filter(Boolean).join(' / ');
+    const alertLabel =
+      dto.type === 'stock' ? 'Back-in-stock alert' : 'Price drop alert';
+    const subject = `${alertLabel}: ${product.title}${variantInfo ? ` (${variantInfo})` : ''}`;
+
+    const ticket = await this.prisma.supportTicket.create({
+      data: {
+        tenantId,
+        customerId: existingCustomer?.id ?? null,
+        subject: subject.slice(0, 180),
+        status: 'open',
+        messages: {
+          create: {
+            from: 'customer',
+            name: contact,
+            text: `${alertLabel} requested for "${product.title}" (${product.slug})${variantInfo ? ` — variant: ${variantInfo}` : ''}. Contact: ${contact}`,
+          },
+        },
+      },
+      select: { id: true, status: true },
+    });
+
+    return ResponseHelper.created(
+      { id: ticket.id, type: dto.type },
+      'Alert saved — we will notify you.',
     );
   }
 }

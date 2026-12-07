@@ -10,7 +10,7 @@ export interface CheckoutDeliveryMethod {
   id: string;
   name: string;
   description: string;
-  eta: string;
+  eta?: string;
   price: number;
 }
 
@@ -23,8 +23,8 @@ interface DeliveryMethodSectionProps {
   rates: {
     insideDhaka: number;
     outsideDhaka: number;
-    insideEst: string;
-    outsideEst: string;
+    insideEst?: string;
+    outsideEst?: string;
   };
   isFreeShipping?: boolean;
 }
@@ -40,6 +40,9 @@ export function DeliveryMethodSection({
 }: DeliveryMethodSectionProps) {
   return (
     <Section step={2} title="Delivery method">
+      {methods.length === 0 ? (
+        <p className="text-sm text-ink-muted">Select a district to see delivery options.</p>
+      ) : (
       <div className="space-y-3" role="radiogroup" aria-label="Delivery method">
         {methods.map((m) => {
           const isSelected = selectedMethodId === m.id;
@@ -115,7 +118,7 @@ export function DeliveryMethodSection({
                       >
                         {formatBDT(rates.outsideDhaka)}
                       </span>
-                      <span className="text-ink/75">({rates.outsideEst})</span>
+                      {rates.outsideEst && <span className="text-ink/75">({rates.outsideEst})</span>}
                       {!isDhaka && district && (
                         <span className="rounded bg-subtle px-1.5 py-0.5 text-xs font-semibold text-ink">
                           Applied for {district}
@@ -140,7 +143,7 @@ export function DeliveryMethodSection({
                       >
                         {formatBDT(rates.insideDhaka)}
                       </span>
-                      <span className="text-ink/75">({rates.insideEst})</span>
+                      {rates.insideEst && <span className="text-ink/75">({rates.insideEst})</span>}
                       {isDhaka && (
                         <span className="rounded bg-subtle px-1.5 py-0.5 text-xs font-semibold text-ink">
                           Applied for Dhaka
@@ -151,10 +154,12 @@ export function DeliveryMethodSection({
                 ) : (
                   <div className="mt-2 space-y-1">
                     <p className="text-xs text-ink/80">{m.description}</p>
-                    <span className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-xs font-medium text-ink">
-                      <Clock className="h-3 w-3" />
-                      {m.eta} · Free pickup
-                    </span>
+                    {m.eta && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-xs font-medium text-ink">
+                        <Clock className="h-3 w-3" />
+                        {m.eta}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -179,6 +184,7 @@ export function DeliveryMethodSection({
           );
         })}
       </div>
+      )}
     </Section>
   );
 }

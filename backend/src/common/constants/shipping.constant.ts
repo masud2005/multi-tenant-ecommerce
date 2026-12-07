@@ -1,58 +1,49 @@
-/** Default delivery rates seeded for every new store (Admin → Shipping). */
-export const DEFAULT_STORE_SHIPPING: {
+export interface StoreShippingSettings {
   insideDhaka: number;
   outsideDhaka: number;
-  freeDeliveryThreshold: number;
-  insideDhakaEst: string;
-  outsideDhakaEst: string;
+  freeDeliveryThreshold?: number;
   pickup: boolean;
-} = {
-  insideDhaka: 70,
-  outsideDhaka: 150,
-  freeDeliveryThreshold: 2500,
-  insideDhakaEst: '1–2 business days',
-  outsideDhakaEst: '2–4 business days',
-  pickup: false,
-};
+}
 
-export type DefaultStoreShipping = typeof DEFAULT_STORE_SHIPPING;
+export function parseStoreShippingSettings(
+  value: unknown,
+): StoreShippingSettings | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
 
-/** Fill missing shipping keys only — never overwrite an explicit admin value (including 0). */
-export function mergeStoreShippingDefaults(
-  raw?: Record<string, unknown> | null,
-): DefaultStoreShipping {
-  const sh = raw && typeof raw === 'object' ? raw : {};
-
-  const num = (v: unknown, fallback: number) => {
-    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
-    if (typeof v === 'string' && v.trim() !== '') {
-      const n = Number(v);
-      if (Number.isFinite(n) && n >= 0) return n;
-    }
-    return fallback;
+  const raw = value as Record<string, unknown>;
+  const parseRate = (input: unknown) => {
+    if (typeof input !== 'number' && typeof input !== 'string')
+      return undefined;
+    if (typeof input === 'string' && !input.trim()) return undefined;
+    const rate = Number(input);
+    return Number.isFinite(rate) && rate >= 0 ? rate : undefined;
   };
 
-  const str = (v: unknown, fallback: string) =>
-    typeof v === 'string' && v.trim() ? v.trim() : fallback;
+  const insideDhaka = parseRate(raw.insideDhaka);
+  const outsideDhaka = parseRate(raw.outsideDhaka);
+  const thresholdValue = raw.freeDeliveryThreshold ?? raw.freeShippingThreshold;
+  const freeDeliveryThreshold =
+    thresholdValue === undefined ||
+    thresholdValue === null ||
+    thresholdValue === ''
+      ? undefined
+      : parseRate(thresholdValue);
+
+  if (
+    insideDhaka === undefined ||
+    outsideDhaka === undefined ||
+    (thresholdValue !== undefined &&
+      thresholdValue !== null &&
+      thresholdValue !== '' &&
+      freeDeliveryThreshold === undefined)
+  ) {
+    return null;
+  }
 
   return {
-    insideDhaka: num(sh.insideDhaka, DEFAULT_STORE_SHIPPING.insideDhaka),
-    outsideDhaka: num(sh.outsideDhaka, DEFAULT_STORE_SHIPPING.outsideDhaka),
-    freeDeliveryThreshold: num(
-      sh.freeDeliveryThreshold ?? sh.freeShippingThreshold,
-      DEFAULT_STORE_SHIPPING.freeDeliveryThreshold,
-    ),
-    insideDhakaEst: str(
-      sh.insideDhakaEst,
-      DEFAULT_STORE_SHIPPING.insideDhakaEst,
-    ),
-    outsideDhakaEst: str(
-      sh.outsideDhakaEst,
-      DEFAULT_STORE_SHIPPING.outsideDhakaEst,
-    ),
-    pickup:
-      typeof sh.pickup === 'boolean'
-        ? sh.pickup
-        : DEFAULT_STORE_SHIPPING.pickup,
+    insideDhaka,
+    outsideDhaka,
+    ...(freeDeliveryThreshold !== undefined && { freeDeliveryThreshold }),
+    pickup: raw.pickup === true,
   };
 }

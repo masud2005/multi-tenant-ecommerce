@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { NotificationService } from '../../notification/notification.service';
+import { parseStoreShippingSettings } from '../../../common/constants/shipping.constant';
+import { DiscountService } from '../../owner/discount/discount.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import {
   FulfillmentStatus,
@@ -36,27 +38,13 @@ export class OrderService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationService: NotificationService,
+    private readonly discounts: DiscountService,
   ) {}
 
   // Helper to resolve active tenant ID
-  private async resolveTenantId(tenantId?: string): Promise<string> {
-    if (tenantId && tenantId.length > 10) {
-      const exists = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-      });
-      if (exists) return exists.id;
-    }
-
-    const defaultTenant = await this.prisma.tenant.findFirst({
-      where: { deletedAt: null },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    if (!defaultTenant) {
-      throw new NotFoundException('Active store tenant not found');
-    }
-
-    return defaultTenant.id;
+  private resolveTenantId(tenantId?: string): string {
+    if (!tenantId) throw new NotFoundException('Store context is required');
+    return tenantId;
   }
 
   // Helper to resolve customer profile ID if user is authenticated
@@ -120,23 +108,15 @@ export class OrderService {
     return null;
   }
 
-  // Helper to generate sequential unique order number
-  private async generateOrderNumber(tenantId: string): Promise<string> {
-    const totalOrders = await this.prisma.order.count({
-      where: { tenantId },
-    });
-    const nextSeq = 10500 + totalOrders;
-    return `OR-${nextSeq}`;
-  }
-
   // Step-by-step order creation workflow
   async createOrder(
     tenantId: string | undefined,
     userId: string | null | undefined,
     dto: CreateOrderDto,
+    guestSession?: string,
   ) {
     // Step 1: Resolve tenant and customer identities
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const resolvedCustomerId = await this.resolveCustomerId(
       userId,
       resolvedTenantId,
@@ -158,6 +138,9 @@ export class OrderService {
     if (!dto.items || dto.items.length === 0) {
       throw new BadRequestException('Order must contain at least one item');
     }
+    if (dto.items.length > 100) {
+      throw new BadRequestException('Too many items in one order');
+    }
 
     const allowedMethods = new Set<PaymentMethod>([
       PaymentMethod.COD,
@@ -175,6 +158,15 @@ export class OrderService {
       select: { settings: true },
     });
     const settings = asJsonObject(tenantSettings?.settings);
+    if (
+      !resolvedCustomerId &&
+      ((asJsonObject(settings.flags).guest ?? settings.guestCheckout) !==
+        true ||
+        !guestSession ||
+        !/^[0-9a-f-]{36}$/i.test(guestSession))
+    ) {
+      throw new BadRequestException('Please sign in to place an order');
+    }
     const payCfg = asJsonObject(settings.payment);
     const pmCfg = asJsonObject(settings.pm);
     const methodEnabled = {
@@ -183,19 +175,19 @@ export class OrderService {
           ? payCfg.codEnabled
           : typeof pmCfg.cod === 'boolean'
             ? pmCfg.cod
-            : true,
+            : false,
       [PaymentMethod.BKASH]:
         typeof payCfg.bkashEnabled === 'boolean'
           ? payCfg.bkashEnabled
           : typeof pmCfg.bkash === 'boolean'
             ? pmCfg.bkash
-            : true,
+            : false,
       [PaymentMethod.NAGAD]:
         typeof payCfg.nagadEnabled === 'boolean'
           ? payCfg.nagadEnabled
           : typeof pmCfg.nagad === 'boolean'
             ? pmCfg.nagad
-            : true,
+            : false,
     };
     const enabledForMethod =
       dto.paymentMethod === PaymentMethod.COD ||
@@ -227,42 +219,118 @@ export class OrderService {
       }
     }
 
-    // Step 3: Check valid product and variant IDs in database to prevent foreign key constraint violations
-    const validProductIds = new Set<string>();
-    const validVariantIds = new Set<string>();
-
-    const productIdsToCheck = dto.items
-      .map((i) => i.productId)
-      .filter((id): id is string => Boolean(id));
-    if (productIdsToCheck.length > 0) {
-      const existingProducts = await this.prisma.product.findMany({
-        where: {
-          id: { in: productIdsToCheck },
-          tenantId: resolvedTenantId,
-          deletedAt: null,
-        },
-        select: { id: true },
-      });
-      existingProducts.forEach((p) => validProductIds.add(p.id));
-    }
-
-    const variantIdsToCheck = dto.items
-      .map((i) => i.variantId)
-      .filter((id): id is string => Boolean(id));
-    if (variantIdsToCheck.length > 0) {
-      const existingVariants = await this.prisma.productVariant.findMany({
-        where: { id: { in: variantIdsToCheck } },
-        select: { id: true },
-      });
-      existingVariants.forEach((v) => validVariantIds.add(v.id));
-    }
-
-    // Step 4: Generate sequential unique order number
-    const orderNumber = await this.generateOrderNumber(resolvedTenantId);
     const isCod = dto.paymentMethod === PaymentMethod.COD;
-
-    // Step 5: Execute database transaction for atomic order creation
     const createdOrder = await this.prisma.$transaction(async (tx) => {
+      // Serialize tenant order numbering and coupon usage checks until commit.
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${resolvedTenantId} FOR UPDATE`;
+      const count = await tx.order.count({
+        where: { tenantId: resolvedTenantId },
+      });
+      const orderNumber = `OR-${10500 + count}`;
+      const variants = await tx.productVariant.findMany({
+        where: {
+          id: {
+            in: dto.items.flatMap((item) =>
+              item.variantId ? [item.variantId] : [],
+            ),
+          },
+          enabled: true,
+          deletedAt: null,
+          product: {
+            tenantId: resolvedTenantId,
+            deletedAt: null,
+            status: 'PUBLISHED',
+          },
+        },
+        include: {
+          product: {
+            select: {
+              title: true,
+              images: { orderBy: { order: 'asc' }, take: 1 },
+            },
+          },
+        },
+      });
+      const items = dto.items.map((item) => {
+        const variant = variants.find(
+          (v) => v.id === item.variantId && v.productId === item.productId,
+        );
+        if (
+          !variant ||
+          !Number.isSafeInteger(item.qty) ||
+          item.qty < 1 ||
+          item.qty > 1000
+        ) {
+          throw new BadRequestException('Invalid item in checkout');
+        }
+        return {
+          productId: variant.productId,
+          variantId: variant.id,
+          title: variant.product.title,
+          image: variant.product.images[0]?.url,
+          color: variant.color,
+          size: variant.size,
+          sku: variant.sku,
+          price: Number(variant.salePrice ?? variant.price),
+          qty: item.qty,
+        };
+      });
+      const subtotal = Number(
+        items.reduce((sum, item) => sum + item.price * item.qty, 0).toFixed(2),
+      );
+      const coupon = dto.couponCode
+        ? (
+            await this.discounts.applyDiscount(
+              {
+                code: dto.couponCode,
+                subtotal,
+                customerEmail: email,
+              },
+              resolvedCustomerId ?? undefined,
+              resolvedTenantId,
+              tx,
+            )
+          ).data
+        : undefined;
+      const rates = parseStoreShippingSettings(settings.shipping);
+      if (!rates) {
+        throw new BadRequestException(
+          'Store delivery rates are not configured',
+        );
+      }
+      const pickup = dto.shippingMethod === 'Store pickup';
+      if (pickup && !rates.pickup) {
+        throw new BadRequestException('Store pickup is unavailable');
+      }
+      const free =
+        (rates.freeDeliveryThreshold ?? 0) > 0 &&
+        subtotal >= (rates.freeDeliveryThreshold ?? 0);
+      const inside =
+        dto.shippingAddress.district.trim().toLowerCase() === 'dhaka';
+      const shipping =
+        pickup || free || coupon?.isFreeShipping
+          ? 0
+          : inside
+            ? rates.insideDhaka
+            : rates.outsideDhaka;
+      const discount = coupon?.discountAmount ?? 0;
+      const flags = asJsonObject(settings.flags);
+      const rate = Number(flags.vatRate ?? settings.vatRate ?? 0);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100)
+        throw new BadRequestException('Invalid store VAT rate');
+      const included = (flags.vatIncl ?? settings.vatIncluded) === true;
+      const taxable =
+        subtotal - discount + (flags.vatShip === true ? shipping : 0);
+      const tax = Number(
+        ((taxable * rate) / (included ? 100 + rate : 100)).toFixed(2),
+      );
+      const total = Number(
+        (subtotal - discount + shipping + (included ? 0 : tax)).toFixed(2),
+      );
+      if (Number(dto.total.toFixed(2)) !== total)
+        throw new BadRequestException(
+          'Checkout total changed. Refresh your cart.',
+        );
       // 5.1: Create main order record with linked address, items, and timeline
       const order = await tx.order.create({
         data: {
@@ -272,11 +340,11 @@ export class OrderService {
           customerName,
           email,
           phone,
-          subtotal: dto.subtotal,
-          discount: dto.discount ?? 0,
-          shipping: dto.shippingCost,
-          tax: 0,
-          total: dto.total,
+          subtotal,
+          discount,
+          shipping,
+          tax,
+          total,
           status: isCod ? OrderStatus.CONFIRMED : OrderStatus.PENDING_PAYMENT,
           fulfillmentStatus: FulfillmentStatus.UNFULFILLED,
           // Never trust client-paid for checkout; owner verifies MFS / collects COD
@@ -300,23 +368,7 @@ export class OrderService {
 
           // Link line items with safe foreign keys
           items: {
-            create: dto.items.map((item) => ({
-              productId:
-                item.productId && validProductIds.has(item.productId)
-                  ? item.productId
-                  : null,
-              variantId:
-                item.variantId && validVariantIds.has(item.variantId)
-                  ? item.variantId
-                  : null,
-              title: item.title,
-              image: item.image,
-              color: item.color,
-              size: item.size,
-              sku: item.sku,
-              price: item.price,
-              qty: item.qty,
-            })),
+            create: items,
           },
 
           // Create initial audit timeline events
@@ -359,7 +411,7 @@ export class OrderService {
           data: {
             orderId: order.id,
             method: dto.paymentMethod,
-            amount: dto.total,
+            amount: total,
             status: PaymentStatus.PENDING,
             gatewayRef: JSON.stringify({
               senderPhone: String(dto.senderPhone || '').trim(),
@@ -370,26 +422,30 @@ export class OrderService {
       }
 
       // 5.2: Decrement inventory stock for each purchased variant if valid in database
-      for (const item of dto.items) {
-        if (item.variantId && validVariantIds.has(item.variantId)) {
-          await tx.productVariant.updateMany({
-            where: {
-              id: item.variantId,
-              stock: { gte: item.qty },
-            },
-            data: {
-              stock: { decrement: item.qty },
-            },
-          });
-        }
+      for (const item of items) {
+        const variant = variants.find((v) => v.id === item.variantId)!;
+        const result = await tx.productVariant.updateMany({
+          where: {
+            id: variant.id,
+            enabled: true,
+            deletedAt: null,
+            reserved: variant.reserved,
+            stock: { gte: item.qty + variant.reserved },
+          },
+          data: { stock: { decrement: item.qty } },
+        });
+        if (result.count !== 1)
+          throw new BadRequestException(
+            'Item stock changed. Refresh your cart.',
+          );
       }
 
       // 4.3: Track coupon redemption if discount was applied
-      if (dto.couponCode && dto.discount && dto.discount > 0) {
+      if (coupon) {
         const discountRecord = await tx.discount.findFirst({
           where: {
             tenantId: resolvedTenantId,
-            code: dto.couponCode.toUpperCase(),
+            id: coupon.discountId,
             deletedAt: null,
           },
         });
@@ -402,7 +458,7 @@ export class OrderService {
               orderId: order.id,
               userId: resolvedCustomerId,
               customerEmail: email || null,
-              discountedAmount: dto.discount,
+              discountedAmount: discount,
             },
           });
 
@@ -416,6 +472,19 @@ export class OrderService {
         }
       }
 
+      if (resolvedCustomerId || guestSession) {
+        await tx.cartItem.deleteMany({
+          where: {
+            cart: {
+              tenantId: resolvedTenantId,
+              customerId: resolvedCustomerId,
+              ...(!resolvedCustomerId ? { sessionToken: guestSession } : {}),
+            },
+            savedForLater: false,
+            variantId: { in: items.map((item) => item.variantId) },
+          },
+        });
+      }
       return order;
     });
 
@@ -529,7 +598,8 @@ export class OrderService {
               type: 'INVENTORY',
               link: `/admin/inventory`,
               vars: {
-                product_title: variant.product?.title || 'Product',
+                product_title:
+                  variant.product?.title || 'Product title unavailable',
                 variant_name: variantName,
                 remaining_stock: String(variant.stock),
               },
@@ -546,7 +616,7 @@ export class OrderService {
 
   // Fetch all orders for a specific customer
   async getCustomerOrders(userId: string, tenantId?: string) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const customerId = await this.resolveCustomerId(userId, resolvedTenantId);
 
     // Look up user email to also match orders placed with customer's email
@@ -596,6 +666,30 @@ export class OrderService {
     );
   }
 
+  async track(number: string, phone: string, tenantId: string) {
+    const normalize = (value: string) =>
+      value.replace(/[\s()-]/g, '').replace(/^\+?880/, '0');
+    if (
+      !tenantId ||
+      typeof number !== 'string' ||
+      typeof phone !== 'string' ||
+      number.length > 80 ||
+      !/^01\d{9}$/.test(normalize(phone))
+    ) {
+      throw new NotFoundException('Order not found');
+    }
+    const order = await this.prisma.order.findFirst({
+      where: { tenantId, number: number.trim().toUpperCase(), deletedAt: null },
+      select: { number: true, status: true, phone: true },
+    });
+    if (!order?.phone || normalize(order.phone) !== normalize(phone))
+      throw new NotFoundException('Order not found');
+    return ResponseHelper.success({
+      number: order.number,
+      status: order.status.toLowerCase(),
+    });
+  }
+
   // Fetch details of a specific order by its order number
   async getOrderByNumber(
     orderNumber: string,
@@ -606,7 +700,7 @@ export class OrderService {
       throw new BadRequestException('Order number is required');
     }
 
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
 
     // Step 1: Find the exact order using order number and tenant ID
     // Step 2: Include items, delivery shipping address, timeline, and payment history
@@ -633,12 +727,13 @@ export class OrderService {
       throw new NotFoundException(`Order #${orderNumber} not found`);
     }
 
-    // Step 3: If authenticated customer, verify access permission
-    if (userId) {
-      const customerId = await this.resolveCustomerId(userId, resolvedTenantId);
-      if (customerId && order.customerId && order.customerId !== customerId) {
-        throw new NotFoundException(`Order #${orderNumber} not found`);
-      }
+    if (
+      !userId ||
+      !order.customerId ||
+      order.customerId !==
+        (await this.resolveCustomerId(userId, resolvedTenantId))
+    ) {
+      throw new NotFoundException('Order not found');
     }
 
     return ResponseHelper.success(
@@ -694,7 +789,7 @@ export class OrderService {
     userId: string,
     tenantId?: string,
   ) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const customerId = await this.resolveCustomerId(userId, resolvedTenantId);
 
     if (!customerId) {

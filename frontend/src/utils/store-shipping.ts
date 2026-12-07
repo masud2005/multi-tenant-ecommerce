@@ -3,42 +3,58 @@
 export type StoreShippingSettings = {
   insideDhaka: number;
   outsideDhaka: number;
-  freeDeliveryThreshold: number;
-  insideDhakaEst: string;
-  outsideDhakaEst: string;
+  freeDeliveryThreshold?: number;
+  insideDhakaEst?: string;
+  outsideDhakaEst?: string;
   pickup: boolean;
-};
+}
 
-/** Matches backend DEFAULT_STORE_SHIPPING (seeded for every store). */
-export const EMPTY_STORE_SHIPPING: StoreShippingSettings = {
-  insideDhaka: 70,
-  outsideDhaka: 150,
-  freeDeliveryThreshold: 2500,
-  insideDhakaEst: '1–2 business days',
-  outsideDhakaEst: '2–4 business days',
-  pickup: false,
-};
+export function parseStoreShipping(raw: unknown): StoreShippingSettings | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 
-export function parseStoreShipping(raw: unknown): StoreShippingSettings {
-  const sh = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const num = (v: unknown, fallback: number) => {
-    if (v === undefined || v === null || v === '') return fallback;
-    const n = Number(v);
-    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  const sh = raw as Record<string, unknown>;
+  const parseNumber = (value: unknown) => {
+    if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+    if (typeof value === 'string' && !value.trim()) return undefined;
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? number : undefined;
   };
-  const str = (v: unknown, fallback: string) =>
-    typeof v === 'string' && v.trim() ? v.trim() : fallback;
+
+  const insideDhaka = parseNumber(sh.insideDhaka);
+  const outsideDhaka = parseNumber(sh.outsideDhaka);
+  const thresholdValue = sh.freeDeliveryThreshold ?? sh.freeShippingThreshold;
+  const freeDeliveryThreshold =
+    thresholdValue === undefined || thresholdValue === null || thresholdValue === ''
+      ? undefined
+      : parseNumber(thresholdValue);
+
+  if (
+    insideDhaka === undefined ||
+    outsideDhaka === undefined ||
+    (thresholdValue !== undefined &&
+      thresholdValue !== null &&
+      thresholdValue !== '' &&
+      freeDeliveryThreshold === undefined)
+  ) {
+    return null;
+  };
+
+  const insideDhakaEst =
+    typeof sh.insideDhakaEst === 'string' && sh.insideDhakaEst.trim()
+      ? sh.insideDhakaEst.trim()
+      : undefined;
+  const outsideDhakaEst =
+    typeof sh.outsideDhakaEst === 'string' && sh.outsideDhakaEst.trim()
+      ? sh.outsideDhakaEst.trim()
+      : undefined;
 
   return {
-    insideDhaka: num(sh.insideDhaka, EMPTY_STORE_SHIPPING.insideDhaka),
-    outsideDhaka: num(sh.outsideDhaka, EMPTY_STORE_SHIPPING.outsideDhaka),
-    freeDeliveryThreshold: num(
-      sh.freeDeliveryThreshold ?? sh.freeShippingThreshold,
-      EMPTY_STORE_SHIPPING.freeDeliveryThreshold
-    ),
-    insideDhakaEst: str(sh.insideDhakaEst, EMPTY_STORE_SHIPPING.insideDhakaEst),
-    outsideDhakaEst: str(sh.outsideDhakaEst, EMPTY_STORE_SHIPPING.outsideDhakaEst),
-    pickup: typeof sh.pickup === 'boolean' ? sh.pickup : EMPTY_STORE_SHIPPING.pickup,
+    insideDhaka,
+    outsideDhaka,
+    ...(freeDeliveryThreshold !== undefined && { freeDeliveryThreshold }),
+    ...(insideDhakaEst && { insideDhakaEst }),
+    ...(outsideDhakaEst && { outsideDhakaEst }),
+    pickup: sh.pickup === true,
   };
 }
 
@@ -51,10 +67,12 @@ export function storeDeliveryFee(
   shipping: StoreShippingSettings,
   district: string,
   subtotal: number
-): number {
+): number | null {
+  if (!district.trim()) return null;
+
   const freeUnlocked =
-    shipping.freeDeliveryThreshold > 0 &&
-    subtotal >= shipping.freeDeliveryThreshold;
+    (shipping.freeDeliveryThreshold ?? 0) > 0 &&
+    subtotal >= (shipping.freeDeliveryThreshold ?? 0);
   if (freeUnlocked) return 0;
   return isInsideDhakaDistrict(district)
     ? shipping.insideDhaka
@@ -65,8 +83,8 @@ export function storeDeliveryEstimate(
   shipping: StoreShippingSettings,
   district: string,
   method: 'standard' | 'pickup' = 'standard'
-): string {
-  if (method === 'pickup') return 'Ready today';
+): string | undefined {
+  if (method === 'pickup' || !district.trim()) return undefined;
   return isInsideDhakaDistrict(district)
     ? shipping.insideDhakaEst
     : shipping.outsideDhakaEst;

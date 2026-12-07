@@ -19,6 +19,8 @@ import { ThemeService } from '../services/theme.service';
 import { ReorderSectionsDto } from '../dto/reorder-sections.dto';
 import { CreateSectionDto } from '../dto/create-section.dto';
 import { UpdateSectionDto } from '../dto/update-section.dto';
+import { TenantRbacGuard } from '../../../../common/guards/tenant-rbac.guard';
+import { RbacPermission } from '../../../../common/decorators/rbac.decorator';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import {
   CurrentUser,
@@ -27,7 +29,8 @@ import {
 
 @ApiTags('(Owner) Theme Sections')
 @Controller('owner/theme')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, TenantRbacGuard)
+@RbacPermission('theme', 'update')
 @ApiBearerAuth()
 export class ThemeSectionController {
   constructor(private readonly themeService: ThemeService) {}

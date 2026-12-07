@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { authService, clearAuthSession } from '@/services/auth';
+import { authService, clearAuthSession, parseJwtPayload } from '@/services/auth';
 import { Loader2 } from 'lucide-react';
 
 export function AdminGuard({ children }: { children: React.ReactNode }) {
@@ -29,10 +29,17 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
             if (newToken) {
               isAuthed = true;
               storedUser = authService.getStoredUser();
+            } else if (authService.hasValidRefreshToken() && storedUser) {
+              // Refresh failed due to transient network/server restart (cookies were preserved).
+              // Do not force-logout while the refresh token is still valid.
+              isAuthed = true;
             }
           } catch {
-            clearAuthSession();
-            isAuthed = false;
+            // Keep session if refresh token is still valid; only fail if cleared
+            if (!authService.hasValidRefreshToken()) {
+              clearAuthSession();
+              isAuthed = false;
+            }
           }
         }
 
@@ -164,6 +171,33 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
       verifyingRef.current = false;
     };
   }, [pathname, router]);
+
+  // Proactive background refresh: renew access_token 2 minutes before expiry
+  // and whenever the user returns to this browser tab.
+  useEffect(() => {
+    const maybeRefreshProactively = () => {
+      if (!authService.hasValidRefreshToken()) return;
+      const token = authService.getStoredToken();
+      const payload = token ? parseJwtPayload(token) : null;
+      const msUntilExpiry = payload?.exp ? payload.exp * 1000 - Date.now() : 0;
+      if (!token || msUntilExpiry <= 2 * 60 * 1000) {
+        void authService.refreshToken();
+      }
+    };
+
+    const interval = window.setInterval(maybeRefreshProactively, 60_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        maybeRefreshProactively();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   if (isVerifying) {
     return (

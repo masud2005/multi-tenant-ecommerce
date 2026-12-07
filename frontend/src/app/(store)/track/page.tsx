@@ -2,21 +2,21 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { PackageSearchIcon, ExternalLinkIcon } from 'lucide-react';
-import { useStore } from '@/contexts/StoreContext';
+import { PackageSearchIcon } from 'lucide-react';
+import { apiClient, type ApiResponse } from '@/services/api-client';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/Badge';
 import { OrderProgress } from '@/components/store/shared';
 import { orderStatusMeta } from '@/utils/status';
-import { formatDateTime } from '@/utils/format';
+
 import type { Order } from '@/types/commerce';
 
 export default function TrackOrderPage() {
-  const { orders } = useStore();
-  const [number, setNumber] = useState('OR-10487');
-  const [phone, setPhone] = useState('01712-345678');
-  const [result, setResult] = useState<Order | null>(null);
+
+  const [number, setNumber] = useState('');
+  const [phone, setPhone] = useState('');
+  const [result, setResult] = useState<Pick<Order, 'status' | 'number'> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -24,21 +24,16 @@ export default function TrackOrderPage() {
     e.preventDefault();
     setLoading(true);
     setError('');
-    await new Promise((r) => setTimeout(r, 500));
-    const o = orders.find(
-      (x) =>
-        x.number.toLowerCase() === number.trim().toLowerCase() &&
-        x.phone.replace(/\D/g, '') === phone.replace(/\D/g, '')
-    );
-    setLoading(false);
-    if (!o) {
+    try {
+      const response = await apiClient.post<ApiResponse<Pick<Order, 'number' | 'status'>>>('/customer/orders/track', { number, phone });
+      if (!response.data || !orderStatusMeta[response.data.status]) throw new Error();
+      setResult(response.data);
+    } catch {
       setResult(null);
-      setError(
-        'We couldn’t find an order with those details. Check the order number in your confirmation SMS.'
-      );
-      return;
+      setError('Could not retrieve tracking. Check your order number and phone and try again.');
+    } finally {
+      setLoading(false);
     }
-    setResult(o);
   };
 
   return (
@@ -85,32 +80,7 @@ export default function TrackOrderPage() {
           <div className="mt-8">
             <OrderProgress order={result} />
           </div>
-          {result.tracking && (
-            <p className="mt-8 flex flex-wrap items-center gap-2 rounded-md bg-subtle px-4 py-3 text-sm">
-              {result.courier} tracking: <span className="font-mono">{result.tracking}</span>
-              <a
-                href="#"
-                onClick={(e) => e.preventDefault()}
-                className="ml-auto inline-flex items-center gap-1 font-medium underline"
-              >
-                Open courier page <ExternalLinkIcon className="h-3.5 w-3.5" aria-hidden />
-              </a>
-            </p>
-          )}
-          <ol className="mt-8 space-y-4 border-l border-line pl-5">
-            {result.timeline.map((t, i) => (
-              <li key={i} className="relative">
-                <span
-                  className={`absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full ${
-                    i === 0 ? 'bg-ink' : 'bg-line-strong'
-                  }`}
-                  aria-hidden
-                />
-                <p className="text-sm font-medium">{t.label}</p>
-                <p className="text-xs text-ink-muted">{formatDateTime(t.at)}</p>
-              </li>
-            ))}
-          </ol>
+
         </div>
       ) : (
         !error && (

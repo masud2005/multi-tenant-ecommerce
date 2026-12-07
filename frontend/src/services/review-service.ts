@@ -81,32 +81,37 @@ interface BackendReviewPage {
 
 // Mapper to normalize raw backend review to frontend format
 export function mapBackendReviewToFrontend(raw: BackendReview): Review {
+  const toIsoDate = (value?: string) => {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  };
   const photos = Array.isArray(raw.photos)
     ? raw.photos
     : typeof raw.photos === 'string'
     ? [raw.photos]
     : [];
 
-  const createdAt = raw.createdAt ? new Date(raw.createdAt).toISOString() : new Date().toISOString();
+  const createdAt = toIsoDate(raw.createdAt);
 
   return {
     id: raw.id,
     tenantId: raw.tenantId,
     productId: raw.productId || raw.product?.id || '',
     customerId: raw.customerId || raw.customer?.id,
-    productTitle: raw.product?.title || raw.productTitle || 'Product',
-    author: raw.author || raw.customer?.name || 'Customer',
-    rating: Number(raw.rating) || 5,
+    productTitle: raw.product?.title || raw.productTitle || 'Product title unavailable',
+    author: raw.author || raw.customer?.name || '',
+    rating: Number.isFinite(Number(raw.rating)) ? Number(raw.rating) : 0,
     title: raw.title || '',
     body: raw.body || '',
     date: createdAt,
     createdAt: createdAt,
-    updatedAt: raw.updatedAt ? new Date(raw.updatedAt).toISOString() : createdAt,
+    updatedAt: toIsoDate(raw.updatedAt),
     verified: Boolean(raw.verified),
     photos: photos,
     helpful: Number(raw.helpful) || 0,
     helpfulVotedByMe: Boolean(raw.helpfulVotedByMe),
-    status: raw.status || 'PUBLISHED',
+    status: raw.status || 'UNKNOWN',
     size: raw.size || undefined,
     reply: raw.reply || undefined,
     reported: Boolean(raw.reported),

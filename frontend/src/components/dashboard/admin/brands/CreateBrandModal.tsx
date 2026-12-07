@@ -8,6 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { Textarea } from '@/components/ui/Textarea';
 import { Button } from '@/components/ui/button';
+import { ImageUploadField } from '@/components/ui/ImageUploadField';
 import { brandService } from '@/services/brand-service';
 import type { BrandItem } from '@/types/brand';
 
@@ -118,7 +119,7 @@ export function CreateBrandModal({
           id: res?.data?.id,
           name: name.trim(),
           slug: brandSlug,
-          description: description.trim() || 'Curated partner brand on Tanti.',
+          description: description.trim() || null,
           logo: logo.trim() || null,
           isActive,
           _count: { products: 0 },
@@ -173,11 +174,12 @@ export function CreateBrandModal({
           onChange={(e) => setSlug(e.target.value)}
         />
 
-        <Input
-          label="Logo URL (optional)"
-          placeholder="https://example.com/logo.png"
+        <ImageUploadField
+          label="Brand logo (optional)"
           value={logo}
-          onChange={(e) => setLogo(e.target.value)}
+          onChange={setLogo}
+          showAlt={false}
+          aspectClassName="aspect-[16/7] max-h-40"
         />
 
         <Textarea

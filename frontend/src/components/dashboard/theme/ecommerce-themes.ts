@@ -541,47 +541,9 @@ export function presetToTenantTokens(
     fontBody: preset.fontBody,
     borderRadius: preset.borderRadius,
     cardStyle: preset.cardStyle,
+    themeStyle: styleOverride ?? preset.style,
   };
 }
-
-export const THEME_CSS_STORAGE_KEY = "tanti_theme_css";
-
-const THEME_CSS_KEYS = [
-  "--primary",
-  "--primary-foreground",
-  "--primary-soft",
-  "--ring",
-  "--background",
-  "--foreground",
-  "--card",
-  "--card-foreground",
-  "--popover",
-  "--popover-foreground",
-  "--border",
-  "--input",
-  "--muted",
-  "--muted-foreground",
-  "--sidebar",
-  "--sidebar-foreground",
-  "--sidebar-border",
-  "--sidebar-primary",
-  "--sidebar-accent",
-  "--radius",
-  "--clay",
-  "--clay-dark",
-  "--clay-soft",
-  "--canvas",
-  "--subtle",
-  "--line",
-  "--line-strong",
-  "--surface",
-  "--ink",
-  "--ink-soft",
-  "--ink-muted",
-  "--font-display",
-  "--font-heading",
-  "--font-sans",
-];
 
 function ensureThemeFonts(...families: Array<string | undefined>) {
   families.forEach((family) => {
@@ -594,27 +556,6 @@ function ensureThemeFonts(...families: Array<string | undefined>) {
     link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family)}:wght@400;500;600;700&display=swap`;
     document.head.appendChild(link);
   });
-}
-
-function snapshotThemeCss(root: HTMLElement) {
-  try {
-    const vars: Record<string, string> = {};
-    THEME_CSS_KEYS.forEach((key) => {
-      const value = root.style.getPropertyValue(key).trim();
-      if (value) vars[key] = value;
-    });
-    localStorage.setItem(
-      THEME_CSS_STORAGE_KEY,
-      JSON.stringify({
-        dark: root.classList.contains("dark"),
-        style: root.getAttribute("data-theme-style") || "solid",
-        card: root.getAttribute("data-card-style") || "",
-        vars,
-      })
-    );
-  } catch {
-    // ignore quota or private-mode errors
-  }
 }
 
 /**
@@ -776,5 +717,4 @@ export function applyEcommerceTheme(
   }
 
   ensureThemeFonts(preset.fontHeading, preset.fontBody);
-  snapshotThemeCss(root);
 }

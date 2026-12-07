@@ -2,16 +2,37 @@ import {
     PrismaClient,
     UserRole,
     UserStatus,
-    TenantStatus,
-    TenantPlan,
 } from '../generated/client';
 import * as bcrypt from 'bcrypt';
-import { DEFAULT_STORE_SHIPPING } from '../../src/common/constants/shipping.constant';
 
 export async function seedAdmin(prisma: PrismaClient) {
-    const ownerEmail = process.env.OWNER_EMAIL || 'owner@gmail.com';
-    const plainPassword = process.env.OWNER_PASSWORD || '123456';
-    const ownerName = process.env.OWNER_NAME || 'Demo Owner';
+    const configuredEmail = process.env.OWNER_EMAIL?.trim();
+    const configuredPassword = process.env.OWNER_PASSWORD;
+    const configuredName = process.env.OWNER_NAME?.trim();
+    const configuredTenantSlug = process.env.OWNER_TENANT_SLUG?.trim();
+
+    if (
+        !configuredEmail ||
+        !configuredPassword ||
+        configuredPassword.length < 12 ||
+        !configuredName ||
+        !configuredTenantSlug
+    ) {
+        throw new Error(
+            'Admin seeding requires OWNER_EMAIL, OWNER_NAME, OWNER_TENANT_SLUG, and an OWNER_PASSWORD of at least 12 characters.',
+        );
+    }
+
+    const ownerTenant = await prisma.tenant.findUnique({
+        where: { slug: configuredTenantSlug },
+    });
+    if (!ownerTenant) {
+        throw new Error(`Owner tenant "${configuredTenantSlug}" was not found`);
+    }
+
+    const ownerEmail = configuredEmail;
+    const plainPassword = configuredPassword;
+    const ownerName = configuredName;
 
     const hashedPassword = await bcrypt.hash(plainPassword, 10);
 
@@ -34,96 +55,11 @@ export async function seedAdmin(prisma: PrismaClient) {
 
     console.log(`Owner user seeded: ${owner.email} (${owner.name})`);
 
-    // Seed default tenant: tanti
-    const defaultTenant = await prisma.tenant.upsert({
-        where: { slug: 'tanti' },
-        update: {
-            contact: {
-                email: 'care@tanti.com.bd',
-                phone: '09612-826842',
-                whatsapp: '+880 1700-000000',
-                address: 'House 14, Road 27 (old), Dhanmondi, Dhaka 1209',
-                workingHours: 'Sat–Thu, 10 AM – 9 PM',
-                responseTime: 'Replies within 2 to 4 working hours',
-                supportTeam: 'Tanti Care team',
-            },
-            socials: {
-                facebook: 'https://facebook.com/tanti',
-                instagram: 'https://instagram.com/tanti',
-                twitter: 'https://twitter.com/tanti',
-            },
-        },
-        create: {
-            name: 'Tanti Fashion',
-            slug: 'tanti',
-            tagline: 'Handloom & Contemporary Bangladeshi Fashion',
-            currency: 'BDT',
-            currencySymbol: '৳',
-            currencyPosition: 'prefix',
-            status: TenantStatus.ACTIVE,
-            plan: TenantPlan.GROWTH,
-            contact: {
-                email: 'care@tanti.com.bd',
-                phone: '09612-826842',
-                whatsapp: '+880 1700-000000',
-                address: 'House 14, Road 27 (old), Dhanmondi, Dhaka 1209',
-                workingHours: 'Sat–Thu, 10 AM – 9 PM',
-                responseTime: 'Replies within 2 to 4 working hours',
-                supportTeam: 'Tanti Care team',
-            },
-            socials: {
-                facebook: 'https://facebook.com/tanti',
-                instagram: 'https://instagram.com/tanti',
-                twitter: 'https://twitter.com/tanti',
-            },
-            settings: {
-                shipping: { ...DEFAULT_STORE_SHIPPING },
-            },
-        },
-    });
-
-    // Ensure default delivery rates exist (Inside Dhaka ৳70 / Outside ৳150) without wiping other settings
-    const existingSettings =
-        (defaultTenant.settings as Record<string, any> | null) || {};
-    const existingShipping =
-        (existingSettings.shipping as Record<string, any> | null) || {};
-    const needsShippingDefaults =
-        typeof existingShipping.insideDhaka !== 'number' ||
-        typeof existingShipping.outsideDhaka !== 'number';
-
-    if (needsShippingDefaults) {
-        await prisma.tenant.update({
-            where: { id: defaultTenant.id },
-            data: {
-                settings: {
-                    ...existingSettings,
-                    shipping: {
-                        ...DEFAULT_STORE_SHIPPING,
-                        ...existingShipping,
-                        insideDhaka:
-                            typeof existingShipping.insideDhaka === 'number'
-                                ? existingShipping.insideDhaka
-                                : DEFAULT_STORE_SHIPPING.insideDhaka,
-                        outsideDhaka:
-                            typeof existingShipping.outsideDhaka === 'number'
-                                ? existingShipping.outsideDhaka
-                                : DEFAULT_STORE_SHIPPING.outsideDhaka,
-                    },
-                },
-            },
-        });
-        console.log(
-            `Default shipping rates applied: Inside Dhaka ৳${DEFAULT_STORE_SHIPPING.insideDhaka}, Outside Dhaka ৳${DEFAULT_STORE_SHIPPING.outsideDhaka}`,
-        );
-    }
-
-    console.log(`Default tenant seeded: ${defaultTenant.name} (${defaultTenant.slug})`);
-
-    // Assign owner as OWNER of default tenant
+    // Assign owner as OWNER of the explicitly configured tenant.
     await prisma.tenantMember.upsert({
         where: {
             tenantId_userId: {
-                tenantId: defaultTenant.id,
+                tenantId: ownerTenant.id,
                 userId: owner.id,
             },
         },
@@ -132,7 +68,7 @@ export async function seedAdmin(prisma: PrismaClient) {
             status: 'active',
         },
         create: {
-            tenantId: defaultTenant.id,
+            tenantId: ownerTenant.id,
             userId: owner.id,
             isOwner: true,
             status: 'active',
@@ -214,7 +150,7 @@ export async function seedAdmin(prisma: PrismaClient) {
         await prisma.tenantRole.upsert({
             where: {
                 tenantId_name: {
-                    tenantId: defaultTenant.id,
+                    tenantId: ownerTenant.id,
                     name: r.name,
                 },
             },
@@ -223,7 +159,7 @@ export async function seedAdmin(prisma: PrismaClient) {
                 permissions: r.permissions,
             },
             create: {
-                tenantId: defaultTenant.id,
+                tenantId: ownerTenant.id,
                 name: r.name,
                 description: r.description,
                 isSystem: r.isSystem,
@@ -232,5 +168,5 @@ export async function seedAdmin(prisma: PrismaClient) {
         });
     }
 
-    console.log(`Owner linked as OWNER to tenant ${defaultTenant.slug} and default roles seeded`);
+    console.log(`Owner linked as OWNER to tenant ${ownerTenant.slug} and default roles seeded`);
 }

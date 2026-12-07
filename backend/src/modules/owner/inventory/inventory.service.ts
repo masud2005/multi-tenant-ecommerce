@@ -239,7 +239,8 @@ export class InventoryService {
       const variantLabel = [m.variant?.color, m.variant?.size]
         .filter(Boolean)
         .join(' / ');
-      const productTitle = m.variant?.product?.title || 'Product';
+      const productTitle =
+        m.variant?.product?.title || 'Product title unavailable';
       return {
         id: m.id,
         at: m.createdAt,

@@ -16,8 +16,8 @@ export function MiniCart() {
   const { shipping, isLoading: shippingLoading } = useTenant();
   const { active, subtotal, count, hasIssues } = useCartLines();
 
-  const threshold = shipping.freeDeliveryThreshold;
-  const freeShippingEnabled = threshold > 0;
+  const threshold = shipping?.freeDeliveryThreshold;
+  const freeShippingEnabled = typeof threshold === 'number' && threshold > 0;
   const remaining = freeShippingEnabled ? Math.max(0, threshold - subtotal) : 0;
   const progress = freeShippingEnabled
     ? Math.min(100, (subtotal / threshold) * 100)
@@ -80,11 +80,11 @@ export function MiniCart() {
                 {remaining > 0 ? (
                   <span>
                     Add <b className="tabular-nums font-semibold">{formatBDT(remaining)}</b> for
-                    free delivery in Dhaka
+                    free delivery
                   </span>
                 ) : (
                   <span className="font-medium text-success">
-                    You’ve unlocked free delivery in Dhaka
+                    You’ve unlocked free delivery
                   </span>
                 )}
               </p>

@@ -9,16 +9,29 @@ import React, {
   useState,
 } from 'react';
 import type { Tenant, TenantModules } from '@/types/tenant';
-import { getTenantBySlug, mockTenants, DEFAULT_TENANT_SLUG } from '@/data/tenants';
 import { storeService } from '@/services/store-service';
 import {
-  EMPTY_STORE_SHIPPING,
   parseStoreShipping,
   type StoreShippingSettings,
 } from '@/utils/store-shipping';
 import { parseAuthPage } from '@/lib/auth-page';
 
+const EMPTY_TENANT: Tenant = {
+  id: '',
+  slug: '',
+  domain: '',
+  name: '',
+  tagline: '',
+  plan: 'unknown',
+  planState: 'unknown',
+  currency: { code: '', symbol: '', position: 'prefix', rate: 0 },
+  theme: { primaryColor: '', accentColor: '', fontSans: '', fontDisplay: '', borderRadius: '' },
+  modules: { ecommerce: false, pos: false, inventory: false, analytics: false, marketing: false, customDomain: false },
+  contact: { email: '', phone: '', address: '' },
+};
+
 interface PublicStoreInfo {
+  landingConfig?: unknown;
   id?: string;
   slug?: string;
   name?: string;
@@ -45,43 +58,37 @@ interface PublicStoreInfo {
 
 export interface TenantContextValue {
   tenant: Tenant;
-  shipping: StoreShippingSettings;
+  shipping: StoreShippingSettings | null;
   isSuspended: boolean;
   isLoading: boolean;
   formatPrice: (amount: number) => string;
   hasModule: (moduleKey: keyof TenantModules) => boolean;
-  switchTenant: (slug: string) => void;
   refetchTenant: () => Promise<void>;
-  availableTenants: Tenant[];
 }
 
 const TenantContext = createContext<TenantContextValue | null>(null);
 
 export function TenantProvider({
-  initialSlug = DEFAULT_TENANT_SLUG,
   children,
 }: {
-  initialSlug?: string;
   children: React.ReactNode;
 }) {
-  const [currentSlug, setCurrentSlug] = useState<string>(initialSlug);
   const [liveTenant, setLiveTenant] = useState<Tenant | null>(null);
   // Start loading so storefront never flashes mock announcement before API.
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const fallbackTenant = useMemo(() => {
-    return getTenantBySlug(currentSlug);
-  }, [currentSlug]);
+  const fallbackTenant = EMPTY_TENANT;
 
-  const fetchTenantData = useCallback(async (slug: string) => {
+  const fetchTenantData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await storeService.getPublicStoreInfo(slug);
+      const res = await storeService.getPublicStoreInfo();
       if (res && res.data) {
         const raw = res.data as unknown as PublicStoreInfo;
         const mapped: Tenant = {
-          id: raw.id || fallbackTenant.id,
-          slug: raw.slug || slug,
+          id: raw.id || '',
+          landingConfig: raw.landingConfig,
+          slug: raw.slug || '',
           // Branding/contact: live API only — never inject mock Tanti defaults
           name: typeof raw.name === 'string' ? raw.name : '',
           tagline: typeof raw.tagline === 'string' ? raw.tagline : '',
@@ -99,12 +106,12 @@ export function TenantProvider({
               : typeof raw.faviconUrl === 'string' && raw.faviconUrl.trim()
                 ? raw.faviconUrl.trim()
                 : undefined,
-          plan: raw.plan || fallbackTenant.plan,
+          plan: raw.plan ? raw.plan.toLowerCase() as Tenant['plan'] : fallbackTenant.plan,
           planState: raw.planState || fallbackTenant.planState,
           currency: {
             code: raw.currency || fallbackTenant.currency.code,
             symbol: raw.currencySymbol || fallbackTenant.currency.symbol,
-            rate: fallbackTenant.currency.rate || 1,
+            rate: fallbackTenant.currency.rate,
             position: raw.currencyPosition || fallbackTenant.currency.position,
           },
           theme: raw.theme || fallbackTenant.theme,
@@ -115,7 +122,9 @@ export function TenantProvider({
               ? raw.announcementEnabled
               : false,
           authPage: parseAuthPage(raw.settings?.authPage),
-          modules: raw.modules || fallbackTenant.modules,
+          modules: raw.modules
+            ? { ...fallbackTenant.modules, ...raw.modules, ecommerce: raw.modules.ecommerce !== false }
+            : { ...fallbackTenant.modules, ecommerce: true },
           contact: {
             email: raw.contact?.email || '',
             phone: raw.contact?.phone || '',
@@ -134,7 +143,6 @@ export function TenantProvider({
         setLiveTenant(null);
       }
     } catch {
-      // Graceful fallback to mock data (without announcement)
       setLiveTenant(null);
     } finally {
       setIsLoading(false);
@@ -142,32 +150,10 @@ export function TenantProvider({
   }, [fallbackTenant]);
 
   useEffect(() => {
-    fetchTenantData(currentSlug);
-  }, [currentSlug, fetchTenantData]);
+    void fetchTenantData();
+  }, [fetchTenantData]);
 
-  // Fallback tenant never carries branding/contact/announcement — only live API data may.
-  const activeTenant = useMemo<Tenant>(() => {
-    if (liveTenant) return liveTenant;
-    return {
-      ...fallbackTenant,
-      name: '',
-      tagline: '',
-      logoUrl: undefined,
-      faviconUrl: undefined,
-      announcement: undefined,
-      announcementEnabled: false,
-      contact: {
-        email: '',
-        phone: '',
-        whatsapp: '',
-        address: '',
-        workingHours: '',
-        responseTime: '',
-        supportTeam: '',
-      },
-      socials: {},
-    };
-  }, [liveTenant, fallbackTenant]);
+  const activeTenant = liveTenant ?? EMPTY_TENANT;
   const isSuspended = activeTenant.planState === 'suspended';
 
   const formatPrice = useCallback(
@@ -177,6 +163,7 @@ export function TenantProvider({
         minimumFractionDigits: 0,
         maximumFractionDigits: 2,
       });
+      if (!activeTenant.id || !symbol) return formattedNum;
       return position === 'prefix'
         ? `${symbol}${formattedNum}`
         : `${formattedNum} ${symbol}`;
@@ -191,16 +178,11 @@ export function TenantProvider({
     [activeTenant.modules]
   );
 
-  const availableTenants = useMemo(() => Object.values(mockTenants), []);
-
   const refetchTenant = useCallback(async () => {
-    await fetchTenantData(currentSlug);
-  }, [currentSlug, fetchTenantData]);
+    await fetchTenantData();
+  }, [fetchTenantData]);
 
-  const shipping = useMemo(
-    () => activeTenant.shipping ?? EMPTY_STORE_SHIPPING,
-    [activeTenant.shipping]
-  );
+  const shipping = useMemo(() => activeTenant.shipping ?? null, [activeTenant.shipping]);
 
   const value = useMemo<TenantContextValue>(
     () => ({
@@ -210,9 +192,7 @@ export function TenantProvider({
       isLoading,
       formatPrice,
       hasModule,
-      switchTenant: (slug: string) => setCurrentSlug(slug),
       refetchTenant,
-      availableTenants,
     }),
     [
       activeTenant,
@@ -222,7 +202,6 @@ export function TenantProvider({
       formatPrice,
       hasModule,
       refetchTenant,
-      availableTenants,
     ]
   );
 
@@ -234,26 +213,7 @@ export function TenantProvider({
 export function useTenant(): TenantContextValue {
   const ctx = useContext(TenantContext);
   if (!ctx) {
-    const fallback = mockTenants[DEFAULT_TENANT_SLUG];
-    return {
-      tenant: {
-        ...fallback,
-        name: '',
-        logoUrl: undefined,
-        faviconUrl: undefined,
-        announcement: undefined,
-        announcementEnabled: false,
-        shipping: EMPTY_STORE_SHIPPING,
-      },
-      shipping: EMPTY_STORE_SHIPPING,
-      isSuspended: false,
-      isLoading: true,
-      formatPrice: (amount: number) => `৳${amount.toLocaleString()}`,
-      hasModule: () => true,
-      switchTenant: () => {},
-      refetchTenant: async () => {},
-      availableTenants: Object.values(mockTenants),
-    };
+    throw new Error('useTenant must be used within TenantProvider');
   }
   return ctx;
 }

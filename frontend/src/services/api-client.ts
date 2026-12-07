@@ -1,4 +1,5 @@
 // Base HTTP API Client with auth refresh interceptor and FormData support
+import { getCookie, setCookie } from '@/utils/cookies';
 import type { ApiResponse } from '@/types';
 import {
   getAuthToken,
@@ -64,12 +65,19 @@ class ApiClient {
     try {
       const response = await fetch(`${this.baseUrl}/auth/refresh-token`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(typeof window === 'undefined' ? {} : { 'x-store-domain': window.location.hostname }),
+        },
         body: JSON.stringify({ refreshToken }),
       });
 
       if (!response.ok) {
-        clearAuthSession();
+        // Only wipe cookies when the server confirms the refresh token is invalid/revoked.
+        // Never log the user out on transient 5xx errors or server restarts.
+        if (response.status === 401 || response.status === 403) {
+          clearAuthSession();
+        }
         return null;
       }
 
@@ -88,7 +96,7 @@ class ApiClient {
       }
       return null;
     } catch {
-      clearAuthSession();
+      // Preserve session cookies on temporary network/offline errors
       return null;
     }
   }
@@ -117,17 +125,21 @@ class ApiClient {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const tenantSlug =
-        localStorage.getItem('tenant_slug') ||
-        window.location.hostname.split('.')[0];
-      if (tenantSlug && tenantSlug !== 'localhost' && !headers['x-tenant-slug']) {
-        headers['x-tenant-slug'] = tenantSlug;
+      headers['x-store-domain'] = window.location.hostname;
+      if (!token && (/^\/cart(?:\/|$)/.test(endpoint) || endpoint === '/customer/orders')) {
+        let session = getCookie('guest_cart');
+        if (!session) {
+          session = crypto.randomUUID();
+          setCookie('guest_cart', session);
+        }
+        headers['x-session-token'] = session;
       }
     }
 
     try {
       const response = await fetch(url, {
         ...options,
+        cache: options.method === 'GET' ? 'no-store' : options.cache,
         headers,
       });
 
@@ -142,8 +154,6 @@ class ApiClient {
         if (newToken) {
           headers['Authorization'] = `Bearer ${newToken}`;
           return this.request<T>(endpoint, { ...options, headers }, true);
-        } else {
-          clearAuthSession();
         }
       }
 

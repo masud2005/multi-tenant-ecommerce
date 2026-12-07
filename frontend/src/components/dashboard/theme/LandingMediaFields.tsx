@@ -3,15 +3,22 @@
 
 import { asApiError } from '@/lib/api-error';
 import React, { useRef, useState } from 'react';
-import { ImagePlus, Trash2, UploadCloud } from 'lucide-react';
+import { FolderOpen, ImagePlus, Trash2, UploadCloud } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   MAX_HERO_SLIDES,
   type LandingConfig,
   type LandingHeroSlide,
 } from '@/lib/landing-config';
-import { readLandingImageFile } from '@/utils/landing-image';
+import { mediaService } from '@/services/media-service';
+import { MediaPickerModal } from '@/components/dashboard/admin/media/MediaPickerModal';
 import { cn } from '@/utils/cn';
+
+async function uploadLandingImage(file: File) {
+  const response = await mediaService.uploadFile(file);
+  if (!response.success || !response.data?.url) throw new Error('Image upload failed.');
+  return response.data.url;
+}
 
 function newSlideId() {
   return `slide-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -91,6 +98,7 @@ export function HeroSlidesEditor({
   onChange: (slides: LandingHeroSlide[]) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const remaining = MAX_HERO_SLIDES - slides.length;
 
   const commit = (next: LandingHeroSlide[]) => onChange(next.slice(0, MAX_HERO_SLIDES));
@@ -105,7 +113,7 @@ export function HeroSlidesEditor({
       const picked = files.slice(0, remaining);
       const created: LandingHeroSlide[] = [];
       for (const file of picked) {
-        const image = await readLandingImageFile(file);
+        const image = await uploadLandingImage(file);
         created.push({
           id: newSlideId(),
           image,
@@ -182,6 +190,37 @@ export function HeroSlidesEditor({
         }
         onFiles={addFromFiles}
       />
+
+      <button
+        type="button"
+        disabled={busy || remaining <= 0}
+        onClick={() => setPickerOpen(true)}
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-subtle disabled:opacity-50 cursor-pointer"
+      >
+        <FolderOpen className="h-3.5 w-3.5" aria-hidden />
+        Select from Media Library
+      </button>
+
+      <MediaPickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        multiple
+        selectedUrls={slides.map((s) => s.image)}
+        title="Select hero images from Media Library"
+        onSelect={(urls) => {
+          const picked = urls.slice(0, remaining);
+          if (!picked.length) return;
+          const created: LandingHeroSlide[] = picked.map((image, i) => ({
+            id: newSlideId(),
+            image,
+            alt: `Hero slide ${slides.length + i + 1}`,
+          }));
+          commit([...slides, ...created]);
+          toast.success(
+            created.length === 1 ? 'Hero image added.' : `${created.length} hero images added.`,
+          );
+        }}
+      />
     </div>
   );
 }
@@ -196,13 +235,14 @@ export function PromoImageEditor({
   onChange: (patch: Pick<LandingConfig, 'promoImage' | 'promoImageAlt'>) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const setFromFiles = async (files: File[]) => {
     const file = files[0];
     if (!file) return;
     setBusy(true);
     try {
-      const next = await readLandingImageFile(file);
+      const next = await uploadLandingImage(file);
       onChange({
         promoImage: next,
         promoImageAlt: alt || file.name.replace(/\.[^.]+$/, '') || 'Offer image',
@@ -260,6 +300,29 @@ export function PromoImageEditor({
         label={image ? 'Replace offer image' : 'Upload offer image'}
         hint="PNG, JPG, WebP · single image"
         onFiles={setFromFiles}
+      />
+
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => setPickerOpen(true)}
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-subtle disabled:opacity-50 cursor-pointer"
+      >
+        <FolderOpen className="h-3.5 w-3.5" aria-hidden />
+        Select from Media Library
+      </button>
+
+      <MediaPickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        selectedUrls={image ? [image] : []}
+        title="Select offer image from Media Library"
+        onSelect={(urls) => {
+          if (urls[0]) {
+            onChange({ promoImage: urls[0], promoImageAlt: alt || 'Offer image' });
+            toast.success('Offer image updated.');
+          }
+        }}
       />
     </div>
   );

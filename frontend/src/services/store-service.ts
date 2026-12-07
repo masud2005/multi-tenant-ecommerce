@@ -13,6 +13,8 @@ export interface StoreFlags {
 }
 
 export interface StoreSettingsBag {
+  vatRate?: number | string;
+  vatIncluded?: boolean;
   authPage?: unknown;
   shipping?: {
     insideDhaka?: number;
@@ -88,9 +90,22 @@ export interface UpdateStoreSettingsPayload {
 
 export const storeService = {
   // 1. Get public store info (for storefront Contact page, Footer, etc.)
-  async getPublicStoreInfo(slug?: string): Promise<ApiResponse<Tenant>> {
-    const query = slug ? `?slug=${encodeURIComponent(slug)}` : '';
-    return await apiClient.get<ApiResponse<Tenant>>(`/customer/store-info${query}`);
+  async getPublicStoreInfo(): Promise<ApiResponse<Tenant>> {
+    return apiClient.get<ApiResponse<Tenant>>('/customer/store-info');
+  },
+
+  async subscribeNewsletter(email: string): Promise<ApiResponse<{ subscribed: boolean }>> {
+    return apiClient.post<ApiResponse<{ subscribed: boolean }>>('/customer/store-info/newsletter', { email });
+  },
+
+  async createProductAlert(payload: {
+    productId: string;
+    type: 'stock' | 'price';
+    contact: string;
+    color?: string;
+    size?: string;
+  }): Promise<ApiResponse<{ id: string; type: 'stock' | 'price' }>> {
+    return apiClient.post<ApiResponse<{ id: string; type: 'stock' | 'price' }>>('/customer/store-info/alerts', payload);
   },
 
   // 2. Get owner store settings (for Admin Settings page)

@@ -19,11 +19,13 @@ export function OrderItemsSection({ items, orderStatus }: OrderItemsSectionProps
       <ul className="divide-y divide-line px-6">
         {items.map((item) => (
           <li key={item.variantId || item.productId} className="flex items-center gap-4 py-4">
-            <img
-              src={item.image || '/placeholder.png'}
-              alt={item.title}
-              className="h-20 w-[60px] rounded border border-line object-cover"
-            />
+            {item.image && (
+              <img
+                src={item.image}
+                alt={item.title}
+                className="h-20 w-[60px] rounded border border-line object-cover"
+              />
+            )}
             <div className="flex-1 text-sm">
               <p className="font-medium text-ink">{item.title}</p>
               <p className="text-xs text-ink-muted">

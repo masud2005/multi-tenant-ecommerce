@@ -10,7 +10,6 @@ import {
   Patch,
   Post,
   Query,
-  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -27,11 +26,11 @@ import {
   CurrentUser,
   type AuthUser,
 } from '../../../common/decorators/current-user.decorator';
-import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../../../common/guards/optional-jwt-auth.guard';
 
 @ApiTags('(Customer) Cart')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(OptionalJwtAuthGuard)
 @Controller('cart')
 export class CartController {
   constructor(private readonly cartService: CartService) {}
@@ -47,14 +46,16 @@ export class CartController {
   })
   async getCart(
     @Query() query: QueryCartDto,
+    @Headers('x-tenant-id') tenantId: string,
     @Headers('x-session-token') sessionHeader?: string,
     @CurrentUser() user?: AuthUser,
   ) {
     const userId = user?.id || user?.sub;
-    if (!userId) {
-      throw new UnauthorizedException('Please log in to view your cart');
-    }
-    return this.cartService.getCart(query, userId, sessionHeader);
+    return this.cartService.getCart(
+      { ...query, tenantId, sessionToken: sessionHeader },
+      userId,
+      sessionHeader,
+    );
   }
 
   @Post('items')
@@ -68,16 +69,16 @@ export class CartController {
   })
   async addToCart(
     @Body() dto: AddToCartDto,
+    @Headers('x-tenant-id') tenantId: string,
     @Headers('x-session-token') sessionHeader?: string,
     @CurrentUser() user?: AuthUser,
   ) {
     const userId = user?.id || user?.sub;
-    if (!userId) {
-      throw new UnauthorizedException(
-        'Please log in to add items to your cart',
-      );
-    }
-    return this.cartService.addToCart(dto, userId, sessionHeader);
+    return this.cartService.addToCart(
+      { ...dto, tenantId, sessionToken: sessionHeader },
+      userId,
+      sessionHeader,
+    );
   }
 
   @Patch('items/:id')
@@ -92,16 +93,14 @@ export class CartController {
   async updateCartItem(
     @Param('id') itemId: string,
     @Body() dto: UpdateCartItemDto,
+    @Headers('x-tenant-id') tenantId: string,
     @Headers('x-session-token') sessionHeader?: string,
     @CurrentUser() user?: AuthUser,
   ) {
     const userId = user?.id || user?.sub;
-    if (!userId) {
-      throw new UnauthorizedException('Please log in to update your cart');
-    }
     return this.cartService.updateCartItemQuantity(
       itemId,
-      dto,
+      { ...dto, tenantId, sessionToken: sessionHeader },
       userId,
       sessionHeader,
     );
@@ -118,13 +117,16 @@ export class CartController {
   })
   async removeFromCart(
     @Param('id') itemId: string,
+    @Headers('x-tenant-id') tenantId: string,
     @Headers('x-session-token') sessionHeader?: string,
     @CurrentUser() user?: AuthUser,
   ) {
     const userId = user?.id || user?.sub;
-    if (!userId) {
-      throw new UnauthorizedException('Please log in to update your cart');
-    }
-    return this.cartService.removeFromCart(itemId, userId, sessionHeader);
+    return this.cartService.removeFromCart(
+      itemId,
+      userId,
+      sessionHeader,
+      tenantId,
+    );
   }
 }

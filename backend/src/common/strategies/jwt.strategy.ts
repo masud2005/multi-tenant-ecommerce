@@ -3,6 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
+import type { StoreRequest } from '../guards/store-domain.guard';
 import { RedisService } from '../../shared/redis/redis.service';
 
 @Injectable()
@@ -15,16 +16,20 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
+      passReqToCallback: true,
       secretOrKey: configService.get<string>('jwt.accessSecret') as string,
     });
   }
 
-  async validate(payload: {
-    sub: string;
-    tenantId?: string;
-    sid?: string;
-    iat?: number;
-  }) {
+  async validate(
+    request: StoreRequest,
+    payload: {
+      sub: string;
+      tenantId?: string;
+      sid?: string;
+      iat?: number;
+    },
+  ) {
     const logoutTime = await this.redisService.get(
       `user_logout:${payload.sub}`,
     );
@@ -51,6 +56,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         tenantMemberships: {
           select: {
             tenantId: true,
+            deletedAt: true,
+            status: true,
             isOwner: true,
             roleId: true,
             role: true,
@@ -61,21 +68,51 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!user) {
       throw new UnauthorizedException();
     }
+    const activeMemberships = user.tenantMemberships.filter(
+      (membership) => membership.status === 'active' && !membership.deletedAt,
+    );
     let tenantId: string | undefined =
-      payload.tenantId || user.tenantMemberships?.[0]?.tenantId;
-    if (!tenantId) {
-      const membership = await this.prisma.tenantMember.findFirst({
-        where: { userId: user.id },
+      payload.tenantId || activeMemberships[0]?.tenantId;
+    if (!tenantId && user.role === 'CUSTOMER') {
+      // A customer token without a tenant is only usable when the customer
+      // belongs to exactly one store; never guess between stores.
+      const profiles = await this.prisma.customerProfile.findMany({
+        where: { userId: user.id, deletedAt: null },
+        select: { tenantId: true },
+        take: 2,
       });
-      tenantId = membership?.tenantId;
-      if (!tenantId) {
-        const defaultTenant = await this.prisma.tenant.findFirst({
-          where: { deletedAt: null },
-          orderBy: { createdAt: 'asc' },
-        });
-        tenantId = defaultTenant?.id;
+      if (profiles.length === 1) tenantId = profiles[0].tenantId;
+    }
+    if (!tenantId && user.role === 'OWNER') {
+      // Platform owner without an explicit store: use the primary store.
+      const defaultTenant = await this.prisma.tenant.findFirst({
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      tenantId = defaultTenant?.id;
+    }
+
+    if (request.storeTenantId) {
+      if (request.storeTenantId !== tenantId) {
+        throw new UnauthorizedException(
+          'Session does not belong to this store',
+        );
+      }
+      if (
+        user.role !== 'CUSTOMER' &&
+        !user.tenantMemberships.some(
+          (membership) =>
+            membership.tenantId === request.storeTenantId &&
+            membership.status === 'active' &&
+            !membership.deletedAt,
+        )
+      ) {
+        throw new UnauthorizedException('Store membership is inactive');
       }
     }
+    if (tenantId) request.headers['x-tenant-id'] = tenantId;
+    else delete request.headers['x-tenant-id'];
 
     return {
       ...user,

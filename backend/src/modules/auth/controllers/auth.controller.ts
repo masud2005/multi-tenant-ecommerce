@@ -30,7 +30,7 @@ import { RefreshTokenDto } from '../dto/refresh-token.dto';
 import { AcceptStaffInviteDto } from '../dto/accept-staff-invite.dto';
 import { UpdateProfileDto } from '../dto/update-profile.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { Request } from 'express';
+import type { StoreRequest } from '../../../common/guards/store-domain.guard';
 import {
   CurrentUser,
   type AuthUser,
@@ -42,7 +42,7 @@ function headerText(value: unknown): string | undefined {
   return undefined;
 }
 
-function requestMeta(req: Request, userAgentHeader?: string) {
+function requestMeta(req: StoreRequest, userAgentHeader?: string) {
   const forwarded = headerText(req.headers['x-forwarded-for']);
   const ip =
     forwarded?.split(',')[0]?.trim() ||
@@ -52,6 +52,7 @@ function requestMeta(req: Request, userAgentHeader?: string) {
   return {
     userAgent: userAgentHeader || headerText(req.headers['user-agent']) || null,
     ipAddress: ip,
+    tenantId: req.storeTenantId,
   };
 }
 
@@ -79,7 +80,7 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
   async login(
     @Body() dto: LoginDto,
-    @Req() req: Request,
+    @Req() req: StoreRequest,
     @Headers('user-agent') userAgent?: string,
   ) {
     return this.authService.login(dto, requestMeta(req, userAgent));
@@ -91,8 +92,8 @@ export class AuthController {
   @ApiOperation({ summary: 'Get new access token using refresh token' })
   @ApiResponse({ status: 200, description: 'Token refreshed successfully' })
   @ApiResponse({ status: 401, description: 'Invalid or expired refresh token' })
-  async refreshToken(@Body() dto: RefreshTokenDto) {
-    return this.authService.refreshToken(dto);
+  async refreshToken(@Body() dto: RefreshTokenDto, @Req() req: StoreRequest) {
+    return this.authService.refreshToken(dto, req.storeTenantId);
   }
 
   @Post('logout')
@@ -153,7 +154,7 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Invalid or expired token' })
   async acceptStaffInvite(
     @Body() dto: AcceptStaffInviteDto,
-    @Req() req: Request,
+    @Req() req: StoreRequest,
     @Headers('user-agent') userAgent?: string,
   ) {
     return this.authService.acceptStaffInvite(dto, requestMeta(req, userAgent));
@@ -166,7 +167,7 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'Profile returned successfully' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async getProfile(@CurrentUser() user: AuthUser) {
-    return this.authService.getProfile(user.id);
+    return this.authService.getProfile(user.id, user.tenantId);
   }
 
   @Patch('profile')
@@ -179,6 +180,6 @@ export class AuthController {
     @CurrentUser() user: AuthUser,
     @Body() dto: UpdateProfileDto,
   ) {
-    return this.authService.updateProfile(user.id, dto);
+    return this.authService.updateProfile(user.id, dto, user.tenantId);
   }
 }

@@ -17,6 +17,7 @@ import {
   LandingTemplateStudio,
 } from '@/components/dashboard/theme';
 import { cn } from '@/utils/cn';
+import type { LandingConfig } from '@/lib/landing-config';
 import type { TenantTheme, ThemeSection, ThemeVersion } from '@/types/theme';
 
 export default function AdminThemePage() {
@@ -28,6 +29,7 @@ export default function AdminThemePage() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
   const [dirty, setDirty] = useState<boolean>(false);
+  const [homepagePreview, setHomepagePreview] = useState<LandingConfig>();
 
   // ─── Load theme data ───────────────────────────────────────────────────────────
   const loadThemeData = useCallback(async () => {
@@ -76,6 +78,7 @@ export default function AdminThemePage() {
         fontBody: t.fontBody,
         borderRadius: t.borderRadius,
         cardStyle: t.cardStyle,
+        themeStyle: t.themeStyle,
         customCss: t.customCss,
       });
       if (res && res.success && res.data) {
@@ -316,7 +319,9 @@ export default function AdminThemePage() {
               <BrandAmbienceStudio theme={theme} onChange={handleThemeChange} />
             )}
 
-            {activeTab === 'landing' && <LandingTemplateStudio />}
+            <div hidden={activeTab !== 'landing'}>
+              <LandingTemplateStudio onPreview={setHomepagePreview} />
+            </div>
 
             <p className="text-sm text-ink-muted">
               Need to edit About, contact, FAQ or policies?{' '}
@@ -326,7 +331,7 @@ export default function AdminThemePage() {
             </p>
           </div>
 
-          <ThemePreviewCanvas theme={theme} focus="landing" />
+          <ThemePreviewCanvas theme={theme} focus="landing" landingConfig={homepagePreview} />
         </div>
 
         {/* Version History Drawer */}

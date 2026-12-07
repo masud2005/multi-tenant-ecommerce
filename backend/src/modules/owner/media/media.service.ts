@@ -12,7 +12,9 @@ import { CreateMediaDto } from './dto/create-media.dto';
 import { UpdateMediaDto } from './dto/update-media.dto';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_BULK_FILES = 20;
+const BULK_UPLOAD_CONCURRENCY = 4;
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -20,6 +22,27 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/avif',
   'image/gif',
 ]);
+
+function parseSizeToKb(sizeStr: string | null | undefined): number {
+  if (!sizeStr) return 0;
+  const match = sizeStr.trim().match(/^([\d.]+)\s*(B|KB|MB|GB)$/i);
+  if (!match) return 0;
+  const val = Number(match[1]);
+  if (!Number.isFinite(val)) return 0;
+  const unit = match[2].toUpperCase();
+  if (unit === 'B') return val / 1024;
+  if (unit === 'KB') return val;
+  if (unit === 'MB') return val * 1024;
+  if (unit === 'GB') return val * 1024 * 1024;
+  return 0;
+}
+
+function formatStorageKb(totalKb: number): string {
+  if (totalKb >= 1024 * 1024)
+    return `${(totalKb / (1024 * 1024)).toFixed(2)} GB`;
+  if (totalKb >= 1024) return `${(totalKb / 1024).toFixed(1)} MB`;
+  return `${Math.round(totalKb)} KB`;
+}
 
 @Injectable()
 export class MediaService {
@@ -31,23 +54,17 @@ export class MediaService {
   ) {}
 
   private async resolveTenantId(tenantId?: string): Promise<string> {
-    if (tenantId && tenantId.length > 10) {
-      const exists = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-      });
-      if (exists) return exists.id;
-    }
-
-    const defaultTenant = await this.prisma.tenant.findFirst({
-      where: { deletedAt: null },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    if (!defaultTenant) {
+    if (!tenantId) {
       throw new NotFoundException('Store tenant context not found');
     }
-
-    return defaultTenant.id;
+    const exists = await this.prisma.tenant.findFirst({
+      where: { id: tenantId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!exists) {
+      throw new NotFoundException('Store tenant context not found');
+    }
+    return exists.id;
   }
 
   // List store media assets with filtering by status/alt/unused
@@ -73,27 +90,40 @@ export class MediaService {
     const limit = query.limit && query.limit > 0 ? query.limit : 30;
     const skip = (page - 1) * limit;
 
-    const [assets, total, noAltCount, unusedCount] = await Promise.all([
-      this.prisma.mediaAsset.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.mediaAsset.count({ where }),
-      this.prisma.mediaAsset.count({
-        where: {
-          tenantId: targetTenantId,
-          OR: [{ alt: null }, { alt: '' }],
-        },
-      }),
-      this.prisma.mediaAsset.count({
-        where: {
-          tenantId: targetTenantId,
-          usedIn: 0,
-        },
-      }),
-    ]);
+    const [assets, total, allCount, noAltCount, unusedCount, allSizes] =
+      await Promise.all([
+        this.prisma.mediaAsset.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+        }),
+        this.prisma.mediaAsset.count({ where }),
+        this.prisma.mediaAsset.count({ where: { tenantId: targetTenantId } }),
+        this.prisma.mediaAsset.count({
+          where: {
+            tenantId: targetTenantId,
+            OR: [{ alt: null }, { alt: '' }],
+          },
+        }),
+        this.prisma.mediaAsset.count({
+          where: {
+            tenantId: targetTenantId,
+            usedIn: 0,
+          },
+        }),
+        this.prisma.mediaAsset.findMany({
+          where: { tenantId: targetTenantId },
+          select: { size: true },
+        }),
+      ]);
+
+    const totalKb = allSizes.reduce(
+      (sum, item) => sum + parseSizeToKb(item.size),
+      0,
+    );
+    const limitKb = 10 * 1024 * 1024; // 10 GB
+    const storagePercent = Math.min(100, Math.round((totalKb / limitKb) * 100));
 
     return ResponseHelper.success(
       {
@@ -105,9 +135,17 @@ export class MediaService {
           totalPages: Math.ceil(total / limit),
         },
         counts: {
-          all: total,
+          all: allCount,
           noalt: noAltCount,
           unused: unusedCount,
+        },
+        metrics: {
+          total: allCount,
+          noAltCount,
+          unusedCount,
+          storageUsedFormatted: formatStorageKb(totalKb),
+          storageLimitFormatted: '10 GB',
+          storagePercent,
         },
       },
       'Media assets retrieved successfully',
@@ -147,7 +185,7 @@ export class MediaService {
       );
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      throw new BadRequestException('Image must be under 5MB');
+      throw new BadRequestException('Image must be under 15MB');
     }
 
     const targetTenantId = await this.resolveTenantId(tenantId);
@@ -168,7 +206,7 @@ export class MediaService {
 
     const uploadResult = await this.storageService.uploadFile(file, {
       folder: `store/${tenant.slug || tenant.id}/media`,
-      publicId: `${baseName || 'image'}-${Date.now()}`,
+      publicId: `${baseName || 'image'}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       overwrite: false,
       resourceType: 'image',
       tags: ['media-library', tenant.slug || tenant.id],
@@ -205,6 +243,127 @@ export class MediaService {
         .catch(() => {});
       throw error;
     }
+  }
+
+  /** Bulk upload multiple images to Cloudinary and register them in the media library. */
+  async uploadMediaFilesBulk(
+    files: Express.Multer.File[] | undefined,
+    tenantId?: string,
+  ) {
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new BadRequestException('At least one image file is required');
+    }
+    if (files.length > MAX_BULK_FILES) {
+      throw new BadRequestException(
+        `You can upload at most ${MAX_BULK_FILES} images per batch`,
+      );
+    }
+
+    const targetTenantId = await this.resolveTenantId(tenantId);
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: targetTenantId },
+      select: { id: true, slug: true },
+    });
+    if (!tenant) {
+      throw new NotFoundException('Store tenant context not found');
+    }
+
+    const uploaded: Awaited<
+      ReturnType<typeof this.prisma.mediaAsset.create>
+    >[] = [];
+    const failed: Array<{ name: string; reason: string }> = [];
+
+    const uploadOne = async (file: Express.Multer.File, idx: number) => {
+      const displayName = file.originalname || `image-${idx + 1}`;
+      if (!ALLOWED_IMAGE_TYPES.has(file.mimetype)) {
+        failed.push({
+          name: displayName,
+          reason: 'Only PNG, JPG, WebP, AVIF, or GIF images are allowed',
+        });
+        return;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        failed.push({
+          name: displayName,
+          reason: 'Image must be under 15MB',
+        });
+        return;
+      }
+
+      const baseName = displayName
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9-_]+/g, '-')
+        .replace(/-+/g, '-')
+        .slice(0, 60)
+        .replace(/^-|-$/g, '');
+
+      let uploadedUrl: string | undefined;
+      try {
+        const uploadResult = await this.storageService.uploadFile(file, {
+          folder: `store/${tenant.slug || tenant.id}/media`,
+          publicId: `${baseName || 'image'}-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          overwrite: false,
+          resourceType: 'image',
+          tags: ['media-library', tenant.slug || tenant.id],
+        });
+        uploadedUrl = uploadResult.secureUrl || uploadResult.url;
+
+        const sizeKb = Math.max(1, Math.round(uploadResult.bytes / 1024));
+        const dimensions =
+          uploadResult.width && uploadResult.height
+            ? `${uploadResult.width}×${uploadResult.height}`
+            : undefined;
+
+        const asset = await this.prisma.mediaAsset.create({
+          data: {
+            tenantId: targetTenantId,
+            name: displayName,
+            url: uploadedUrl,
+            size: `${sizeKb} KB`,
+            dimensions: dimensions || null,
+            alt: null,
+          },
+        });
+        uploaded.push(asset);
+      } catch (error: unknown) {
+        if (uploadedUrl) {
+          await this.storageService.deleteFile(uploadedUrl).catch(() => {});
+        }
+        const reason = error instanceof Error ? error.message : 'Upload failed';
+        failed.push({ name: displayName, reason });
+      }
+    };
+
+    // Bounded concurrency to avoid overwhelming Cloudinary or DB connections
+    for (let i = 0; i < files.length; i += BULK_UPLOAD_CONCURRENCY) {
+      const chunk = files.slice(i, i + BULK_UPLOAD_CONCURRENCY);
+      await Promise.all(
+        chunk.map((file, offset) => uploadOne(file, i + offset)),
+      );
+    }
+
+    if (uploaded.length === 0) {
+      throw new BadRequestException(
+        failed[0]?.reason || 'None of the selected images could be uploaded',
+      );
+    }
+
+    this.logger.log(
+      `Bulk media upload for tenant [${targetTenantId}]: ${uploaded.length} uploaded, ${failed.length} failed`,
+    );
+
+    return ResponseHelper.created(
+      {
+        uploaded,
+        failed,
+        totalReceived: files.length,
+        uploadedCount: uploaded.length,
+        failedCount: failed.length,
+      },
+      failed.length > 0
+        ? `${uploaded.length} uploaded, ${failed.length} failed`
+        : `${uploaded.length} image${uploaded.length > 1 ? 's' : ''} uploaded successfully`,
+    );
   }
 
   // Update media asset alt text or title

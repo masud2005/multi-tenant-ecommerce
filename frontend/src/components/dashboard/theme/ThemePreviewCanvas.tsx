@@ -18,12 +18,14 @@ import {
   Testimonials,
   Recommended,
 } from '@/components/store/home';
-import { LandingHome } from '@/components/store/landing';
+import type { LandingConfig } from '@/lib/landing-config';
+import { LandingRenderer } from '@/components/store/landing';
 import { StoreFooter, StoreHeader } from '@/components/store/layout';
 
 interface ThemePreviewCanvasProps {
   theme: TenantTheme;
   focus?: 'landing' | 'sections';
+  landingConfig?: LandingConfig;
 }
 
 // Converts hex color to space-separated RGB channels for CSS variables
@@ -135,7 +137,7 @@ function getThemeCssVars(t: TenantTheme): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-export function ThemePreviewCanvas({ theme, focus = 'landing' }: ThemePreviewCanvasProps) {
+export function ThemePreviewCanvas({ theme, focus = 'landing', landingConfig }: ThemePreviewCanvasProps) {
   const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [mountNode, setMountNode] = useState<HTMLElement | null>(null);
   const [isInitializing, setIsInitializing] = useState(true);
@@ -311,7 +313,7 @@ export function ThemePreviewCanvas({ theme, focus = 'landing' }: ThemePreviewCan
         <StoreHeader />
       </Suspense>
       <main>
-        <LandingHome />
+        <LandingRenderer config={landingConfig} />
       </main>
       <StoreFooter homepage />
     </div>

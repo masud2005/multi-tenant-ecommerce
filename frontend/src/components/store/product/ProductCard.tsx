@@ -41,6 +41,9 @@ export function ProductCard({
   const compared = compare.includes(product.id);
   const stock = variantStockState(product);
   const off = discountPercent(product);
+  const productImages = product.images.filter((src) => Boolean(src?.trim()));
+  const coverImage = productImages[0];
+  const alternateImage = productImages[1];
 
   const flag =
     stock === 'out'
@@ -68,29 +71,33 @@ export function ProductCard({
           aria-label={product.title}
           className="block relative"
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={product.images[0] || 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80'}
-            alt={product.title}
-            loading="lazy"
-            onError={(e) => {
-              e.currentTarget.src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80';
-            }}
-            data-product-card-img
-            className={cn(
-              'aspect-[3/4] w-full object-cover transition-all duration-300 ease-out group-hover:scale-[1.03]',
-              stock === 'out' && 'opacity-70',
-              product.images[1] && 'group-hover:opacity-0'
-            )}
-          />
-          {product.images[1] && (
+          {coverImage ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={product.images[1]}
+              src={coverImage}
+              alt={product.title}
+              loading="lazy"
+              onError={(e) => {
+                e.currentTarget.hidden = true;
+              }}
+              data-product-card-img
+              className={cn(
+                'aspect-[3/4] w-full object-cover transition-all duration-300 ease-out group-hover:scale-[1.03]',
+                stock === 'out' && 'opacity-70',
+                alternateImage && 'group-hover:opacity-0'
+              )}
+            />
+          ) : (
+            <div className="aspect-[3/4] w-full bg-subtle" aria-label="No product image" />
+          )}
+          {alternateImage && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={alternateImage}
               alt={`${product.title} alternative view`}
               loading="lazy"
               onError={(e) => {
-                e.currentTarget.src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80';
+                e.currentTarget.hidden = true;
               }}
               data-product-card-img
               className={cn(

@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { images } from '@/data/images';
 import { Button } from '@/components/ui/button';
 import { pageService, AboutPageData } from '@/services/page-service';
 import { useTenant } from '@/contexts/TenantContext';

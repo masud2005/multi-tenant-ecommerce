@@ -13,11 +13,7 @@ import { CreateSectionDto } from '../dto/create-section.dto';
 import { UpdateSectionDto } from '../dto/update-section.dto';
 import { PublishThemeDto } from '../dto/publish-theme.dto';
 import { toInputJson } from '../../../../common/helpers/json.helper';
-import {
-  ThemeStatus,
-  TenantStatus,
-  Prisma,
-} from '../../../../../prisma/generated/client';
+import { ThemeStatus, Prisma } from '../../../../../prisma/generated/client';
 import {
   DEFAULT_THEME_TOKENS,
   DEFAULT_LANDING_SECTIONS,
@@ -34,10 +30,11 @@ interface ThemeSnapshotToken {
   fontBody?: string;
   borderRadius?: string;
   cardStyle?: string;
+  themeStyle?: string | null;
   customCss?: string;
 }
 
-interface ThemeSnapshotSection {
+export interface ThemeSnapshotSection {
   sectionType: string;
   label: string;
   orderIndex?: number;
@@ -71,20 +68,48 @@ export class ThemeService {
     return tenantId;
   }
 
-  // Resolves tenantId for public storefront endpoint
-  private async resolvePublicTenantId(tenantId?: string): Promise<string> {
-    if (tenantId) return tenantId;
-    const defaultTenant = await this.prisma.tenant.findFirst({
-      where: { deletedAt: null, status: TenantStatus.ACTIVE },
-      orderBy: { createdAt: 'asc' },
-    });
-    if (!defaultTenant) {
-      throw new ConflictException('No active tenant found.');
-    }
-    return defaultTenant.id;
-  }
-
   // ─── Internal helpers ────────────────────────────────────────────────────────
+
+  /**
+   * The storefront renders the latest published snapshot of the live theme.
+   * Legacy live themes may have no snapshot yet; freeze their current look
+   * before the first draft edit so draft changes never leak to visitors.
+   */
+  private async ensurePublishedBaseline(themeId: string) {
+    const theme = await this.prisma.tenantTheme.findUnique({
+      where: { id: themeId },
+      include: {
+        sections: { orderBy: { orderIndex: 'asc' } },
+        _count: { select: { versions: true } },
+      },
+    });
+    if (!theme || !theme.isLive || theme._count.versions > 0) return;
+    await this.prisma.themeVersion.create({
+      data: {
+        themeId,
+        version: 'v1.0',
+        label: 'Baseline before first draft edit',
+        publishedBy: 'System',
+        snapshot: {
+          tokens: {
+            primaryColor: theme.primaryColor,
+            secondaryColor: theme.secondaryColor,
+            accentColor: theme.accentColor,
+            canvasColor: theme.canvasColor,
+            surfaceColor: theme.surfaceColor,
+            inkColor: theme.inkColor,
+            fontHeading: theme.fontHeading,
+            fontBody: theme.fontBody,
+            borderRadius: theme.borderRadius,
+            cardStyle: theme.cardStyle,
+            themeStyle: theme.themeStyle,
+            customCss: theme.customCss,
+          },
+          sections: theme.sections,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    });
+  }
 
   // Ensures tenant always has a live theme with default section layout
   async ensureTenantLiveTheme(tenantId?: string) {
@@ -152,14 +177,26 @@ export class ThemeService {
     return ResponseHelper.success({ liveTheme, themes });
   }
 
+  async updateLanding(
+    tenantId: string | undefined,
+    config: Record<string, unknown>,
+  ) {
+    if (!tenantId) throw new NotFoundException('Store');
+    if (Buffer.byteLength(JSON.stringify(config)) > 64 * 1024) {
+      throw new BadRequestException('Homepage settings are too large');
+    }
+    await this.prisma.tenant.update({
+      where: { id: tenantId },
+      data: { landingConfig: toInputJson(config) },
+    });
+    return ResponseHelper.success(config, 'Homepage updated');
+  }
+
   // Gets currently live theme for storefront without version history
   async getLiveTheme(tenantId?: string) {
-    const tid = await this.resolvePublicTenantId(tenantId);
+    if (!tenantId) throw new NotFoundException('Store');
+    const tid = tenantId;
 
-    // Ensure a live theme exists (creates default if none)
-    await this.ensureTenantLiveTheme(tid);
-
-    // Fetch only what the storefront needs — tokens + ordered sections, no versions
     const liveTheme = await this.prisma.tenantTheme.findFirst({
       where: { tenantId: tid, isLive: true },
       select: {
@@ -178,7 +215,13 @@ export class ThemeService {
         fontBody: true,
         borderRadius: true,
         cardStyle: true,
+        themeStyle: true,
         customCss: true,
+        versions: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { snapshot: true },
+        },
         publishedAt: true,
         createdAt: true,
         updatedAt: true,
@@ -198,10 +241,36 @@ export class ThemeService {
     });
 
     if (!liveTheme) {
-      throw new NotFoundException('TenantTheme');
+      return ResponseHelper.success(null);
     }
-
-    return ResponseHelper.success(liveTheme);
+    const { versions, ...metadata } = liveTheme;
+    const published = versions[0] && readThemeSnapshot(versions[0].snapshot);
+    // Legacy live themes that were never published through the editor have no
+    // snapshot yet; their row values are what the storefront has always shown.
+    const rowTokens: ThemeSnapshotToken = {
+      primaryColor: metadata.primaryColor ?? undefined,
+      secondaryColor: metadata.secondaryColor ?? undefined,
+      accentColor: metadata.accentColor ?? undefined,
+      canvasColor: metadata.canvasColor ?? undefined,
+      surfaceColor: metadata.surfaceColor ?? undefined,
+      inkColor: metadata.inkColor ?? undefined,
+      fontHeading: metadata.fontHeading ?? undefined,
+      fontBody: metadata.fontBody ?? undefined,
+      borderRadius: metadata.borderRadius ?? undefined,
+      cardStyle: metadata.cardStyle ?? undefined,
+      themeStyle: metadata.themeStyle ?? null,
+      customCss: metadata.customCss ?? undefined,
+    };
+    const tokens = published?.tokens ?? rowTokens;
+    return ResponseHelper.success({
+      ...metadata,
+      ...tokens,
+      themeStyle: tokens.themeStyle ?? null,
+      customCss: tokens.customCss ?? null,
+      sections: (published?.sections ?? metadata.sections).filter(
+        (section) => section.isVisible !== false,
+      ),
+    });
   }
 
   // Returns single theme by ID scoped to tenant
@@ -273,9 +342,25 @@ export class ThemeService {
       throw new NotFoundException('TenantTheme');
     }
 
+    await this.ensurePublishedBaseline(id);
+
     const updated = await this.prisma.tenantTheme.update({
       where: { id },
-      data: { ...dto },
+      data: {
+        name: dto.name,
+        primaryColor: dto.primaryColor,
+        secondaryColor: dto.secondaryColor,
+        accentColor: dto.accentColor,
+        canvasColor: dto.canvasColor,
+        surfaceColor: dto.surfaceColor,
+        inkColor: dto.inkColor,
+        fontHeading: dto.fontHeading,
+        fontBody: dto.fontBody,
+        borderRadius: dto.borderRadius,
+        cardStyle: dto.cardStyle,
+        themeStyle: dto.themeStyle,
+        customCss: dto.customCss,
+      },
       include: {
         sections: { orderBy: { orderIndex: 'asc' } },
       },
@@ -340,6 +425,7 @@ export class ThemeService {
           fontBody: published.fontBody,
           borderRadius: published.borderRadius,
           cardStyle: published.cardStyle,
+          themeStyle: published.themeStyle,
           customCss: published.customCss,
         },
         sections: published.sections,
@@ -395,6 +481,7 @@ export class ThemeService {
     if (!theme) {
       throw new NotFoundException('TenantTheme');
     }
+    await this.ensurePublishedBaseline(themeId);
 
     await this.prisma.$transaction(
       dto.sections.map((item) =>
@@ -431,6 +518,7 @@ export class ThemeService {
     if (!theme) {
       throw new NotFoundException('TenantTheme');
     }
+    await this.ensurePublishedBaseline(themeId);
 
     const count = await this.prisma.themeSection.count({ where: { themeId } });
     const section = await this.prisma.themeSection.create({
@@ -462,6 +550,7 @@ export class ThemeService {
     if (!section) {
       throw new NotFoundException('ThemeSection');
     }
+    await this.ensurePublishedBaseline(themeId);
 
     const updated = await this.prisma.themeSection.update({
       where: { id: sectionId },
@@ -485,6 +574,7 @@ export class ThemeService {
     if (!section) {
       throw new NotFoundException('ThemeSection');
     }
+    await this.ensurePublishedBaseline(themeId);
 
     await this.prisma.themeSection.delete({ where: { id: sectionId } });
     return ResponseHelper.noContent('Section removed successfully');
@@ -508,6 +598,7 @@ export class ThemeService {
     if (!tokens) {
       throw new BadRequestException('Corrupted or invalid snapshot data');
     }
+    await this.ensurePublishedBaseline(themeId);
 
     return this.prisma.$transaction(async (tx) => {
       // 1. Restore tokens
@@ -524,6 +615,7 @@ export class ThemeService {
           fontBody: tokens.fontBody,
           borderRadius: tokens.borderRadius,
           cardStyle: tokens.cardStyle,
+          themeStyle: tokens.themeStyle ?? null,
           customCss: tokens.customCss,
         },
       });

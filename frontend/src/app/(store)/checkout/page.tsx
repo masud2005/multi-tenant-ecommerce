@@ -46,14 +46,14 @@ const EMPTY_PAYMENT: PaymentConfig = {
   nagadType: '',
   bkashEnabled: false,
   nagadEnabled: false,
-  codEnabled: true,
+  codEnabled: false,
 };
 
-function readPaymentFlag(value: unknown, fallback: boolean) {
+function readPaymentFlag(value: unknown) {
   if (typeof value === 'boolean') return value;
   if (value === 'true' || value === 1 || value === '1') return true;
   if (value === 'false' || value === 0 || value === '0') return false;
-  return fallback;
+  return false;
 }
 
 function CheckoutSkeleton() {
@@ -98,7 +98,8 @@ export default function CheckoutPage() {
     isCartLoading,
     isProductsLoading,
   } = useStore();
-  const { shipping: tenantShipping, isLoading: tenantLoading } = useTenant();
+  const { tenant, shipping: tenantShipping, isLoading: tenantLoading } = useTenant();
+  const guestCheckout = (tenant.settings?.flags?.guest ?? tenant.settings?.guestCheckout) === true;
   const { active, subtotal, hasIssues } = useCartLines();
   const defaultAddr = addresses.find((a) => a.isDefaultShipping) ?? addresses[0];
 
@@ -111,7 +112,7 @@ export default function CheckoutPage() {
     name: user?.name ?? '',
     phone: user?.phone ?? '',
     line1: '',
-    district: 'Dhaka',
+    district: '',
     area: '',
     label: '',
   }));
@@ -121,12 +122,14 @@ export default function CheckoutPage() {
   const [senderPhone, setSenderPhone] = useState(user?.phone || '');
   const [transactionId, setTransactionId] = useState('');
 
+  const [vat, setVat] = useState({ rate: 0, included: false, shipping: false });
   const [shippingConfig, setShippingConfig] =
-    useState<StoreShippingSettings>(tenantShipping);
+    useState<StoreShippingSettings | null>(tenantShipping);
   const [paymentConfig, setPaymentConfig] = useState<PaymentConfig>(EMPTY_PAYMENT);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsLoadError, setSettingsLoadError] = useState(false);
   const isCheckoutBootstrapping =
-    !user ||
+    (!guestCheckout && !user) ||
     !!isCartLoading ||
     !!isProductsLoading ||
     !settingsLoaded ||
@@ -143,11 +146,11 @@ export default function CheckoutPage() {
   const submitting = useRef(false);
 
   useEffect(() => {
-    if (!user && typeof window !== 'undefined') {
+    if (!tenantLoading && !guestCheckout && !user && typeof window !== 'undefined') {
       toast.error('Please log in to proceed to checkout and place your order.');
       router.replace('/login?next=/checkout');
     }
-  }, [user, router]);
+  }, [user, router, guestCheckout, tenantLoading]);
 
   // Keep shipping in sync with Admin → Shipping (TenantContext)
   useEffect(() => {
@@ -157,16 +160,13 @@ export default function CheckoutPage() {
   // Live payment settings from public store-info — no mock fallbacks
   useEffect(() => {
     let mounted = true;
-    const slug =
-      (typeof window !== 'undefined' &&
-        (localStorage.getItem('tenant_slug') || '').trim()) ||
-      'tanti';
-
     storeService
-      .getPublicStoreInfo(slug)
+      .getPublicStoreInfo()
       .then((res) => {
         if (!mounted) return;
         const s = res?.data?.settings || {};
+        setVat({ rate: Number(s.flags?.vatRate ?? s.vatRate ?? 0),
+          included: (s.flags?.vatIncl ?? s.vatIncluded) === true, shipping: s.flags?.vatShip === true });
         const pay = s.payment || {};
         const pm = s.pm || {};
 
@@ -179,13 +179,19 @@ export default function CheckoutPage() {
           bkashType: String(pay.bkashType || '').trim(),
           nagadNumber: String(pay.nagadNumber || '').trim(),
           nagadType: String(pay.nagadType || '').trim(),
-          bkashEnabled: readPaymentFlag(pay.bkashEnabled ?? pm.bkash, false),
-          nagadEnabled: readPaymentFlag(pay.nagadEnabled ?? pm.nagad, false),
-          codEnabled: readPaymentFlag(pay.codEnabled ?? pm.cod, true),
+          bkashEnabled: readPaymentFlag(pay.bkashEnabled ?? pm.bkash),
+          nagadEnabled: readPaymentFlag(pay.nagadEnabled ?? pm.nagad),
+          codEnabled: readPaymentFlag(pay.codEnabled ?? pm.cod),
         });
       })
-      .catch(() => {
-        if (mounted) setPaymentConfig(EMPTY_PAYMENT);
+      .catch((error: unknown) => {
+        console.error('Failed to load checkout settings:', error);
+        if (mounted) {
+          setPaymentConfig(EMPTY_PAYMENT);
+          setShippingConfig(null);
+          setSettingsLoadError(true);
+          toast.error('Checkout settings could not be loaded');
+        }
       })
       .finally(() => {
         if (mounted) setSettingsLoaded(true);
@@ -211,7 +217,7 @@ export default function CheckoutPage() {
   // Only redirect after cart + products have finished loading — never during bootstrap
   // or while an order is being placed (cart clears before confirmation navigation)
   useEffect(() => {
-    if (!user || placing || submitting.current || isCartLoading || isProductsLoading) return;
+    if ((!user && !guestCheckout) || placing || submitting.current || isCartLoading || isProductsLoading) return;
     const pendingQty = cart.filter((item) => !item.savedForLater).length;
     if (pendingQty > 0 && active.length === 0) return;
     if (active.length === 0) {
@@ -220,6 +226,7 @@ export default function CheckoutPage() {
     }
   }, [
     user,
+    guestCheckout,
     placing,
     isCartLoading,
     isProductsLoading,
@@ -228,35 +235,6 @@ export default function CheckoutPage() {
     router,
   ]);
 
-  // Re-validate coupon from session via backend only
-  useEffect(() => {
-    if (!user || subtotal <= 0) return;
-    const saved =
-      typeof window !== 'undefined' ? sessionStorage.getItem('tanti.coupon') : null;
-    if (!saved) return;
-
-    let mounted = true;
-    discountService
-      .applyDiscount({
-        code: saved,
-        subtotal,
-        customerEmail: user.email,
-      })
-      .then((res) => {
-        if (!mounted || !res?.data) return;
-        setAppliedDiscount(res.data);
-        setCode(res.data.code);
-      })
-      .catch(() => {
-        if (typeof window !== 'undefined') sessionStorage.removeItem('tanti.coupon');
-      });
-
-    return () => {
-      mounted = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- validate once when cart/user ready
-  }, [user?.email, subtotal > 0]);
-
   const address: Address = useMemo(() => {
     const saved = addresses.find((a) => a.id === addressId);
     return (
@@ -264,7 +242,7 @@ export default function CheckoutPage() {
         id: `a${Date.now()}`,
         ...newAddr,
         label: newAddr.label || 'Home',
-        district: newAddr.district || 'Dhaka',
+        district: newAddr.district,
         area: newAddr.area || '',
         name: newAddr.name,
         phone: newAddr.phone,
@@ -274,24 +252,36 @@ export default function CheckoutPage() {
 
   const isDhaka = (address.district || '').toLowerCase().trim() === 'dhaka';
   const isFreeThreshold =
-    shippingConfig.freeDeliveryThreshold > 0 &&
-    subtotal >= shippingConfig.freeDeliveryThreshold;
-  const isFreeShipping = Boolean(appliedDiscount?.isFreeShipping || isFreeThreshold);
+    Boolean(shippingConfig && address.district.trim()) &&
+    (shippingConfig?.freeDeliveryThreshold ?? 0) > 0 &&
+    subtotal >= (shippingConfig?.freeDeliveryThreshold ?? 0);
+  const isFreeShipping = Boolean(
+    shippingConfig &&
+      address.district.trim() &&
+      (appliedDiscount?.isFreeShipping || isFreeThreshold)
+  );
 
-  const baseShippingCost = isDhaka
-    ? shippingConfig.insideDhaka
-    : shippingConfig.outsideDhaka;
+  const baseShippingCost = !shippingConfig || !address.district.trim()
+    ? 0
+    : isDhaka
+      ? shippingConfig.insideDhaka
+      : shippingConfig.outsideDhaka;
   const calculatedShippingCost =
-    shippingId === 'pickup' || isFreeShipping ? 0 : baseShippingCost;
+    !shippingConfig || !address.district.trim() || shippingId === 'pickup' || isFreeShipping
+      ? 0
+      : baseShippingCost;
 
   const shippingMethodName =
-    shippingId === 'pickup'
+    !shippingConfig || !address.district.trim()
+      ? ''
+      : shippingId === 'pickup'
       ? 'Store pickup'
       : isDhaka
         ? `Inside Dhaka Delivery (৳${shippingConfig.insideDhaka})`
         : `Outside Dhaka Delivery (৳${shippingConfig.outsideDhaka})`;
 
   const methods = useMemo(() => {
+    if (!shippingConfig || !address.district.trim()) return [];
     const standardPrice = isFreeShipping ? 0 : baseShippingCost;
     const list = [
       {
@@ -308,19 +298,19 @@ export default function CheckoutPage() {
       list.push({
         id: 'pickup',
         name: 'Store pickup',
-        description: 'Collect from store — free',
-        eta: 'Ready today',
+        description: 'Collect from store',
+        eta: undefined,
         price: 0,
       });
     }
     return list;
-  }, [isDhaka, shippingConfig, baseShippingCost, isFreeShipping]);
+  }, [isDhaka, shippingConfig, address.district, baseShippingCost, isFreeShipping]);
 
   useEffect(() => {
-    if (shippingId === 'pickup' && !shippingConfig.pickup) {
+    if (shippingId === 'pickup' && !shippingConfig?.pickup) {
       setShippingId('standard');
     }
-  }, [shippingId, shippingConfig.pickup]);
+  }, [shippingId, shippingConfig?.pickup]);
 
   const appliedCoupon = appliedDiscount
     ? {
@@ -343,7 +333,7 @@ export default function CheckoutPage() {
     cod: payment === 'cod',
   });
 
-  const totals = appliedDiscount
+  const beforeVat = appliedDiscount
     ? {
         ...baseTotals,
         discount: appliedDiscount.discountAmount,
@@ -357,6 +347,11 @@ export default function CheckoutPage() {
         ),
       }
     : baseTotals;
+
+  const taxable = subtotal - beforeVat.discount + (vat.shipping ? calculatedShippingCost : 0);
+  const tax = Number((taxable * vat.rate / (vat.included ? 100 + vat.rate : 100)).toFixed(2));
+  const totals = { ...beforeVat, tax, vatIncluded: vat.included,
+    total: Number((beforeVat.total + (vat.included ? 0 : tax)).toFixed(2)) };
 
   const validate = () => {
     const e: Errors = {};
@@ -375,6 +370,7 @@ export default function CheckoutPage() {
       if (!newAddr.district) e.district = 'Select district';
       if (!newAddr.area) e.area = 'Select thana';
     }
+    if (!address.district.trim()) e.district = 'Select district';
 
     if (payment === 'bkash' || payment === 'nagad') {
       let phone = senderPhone.trim().replace(/[\s-]/g, '');
@@ -410,9 +406,6 @@ export default function CheckoutPage() {
 
       if (res?.data) {
         setAppliedDiscount(res.data);
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem('tanti.coupon', res.data.code);
-        }
         toast.success(`${res.data.code} applied — ${res.data.title || 'Discount applied'}`);
         return;
       }
@@ -468,7 +461,7 @@ export default function CheckoutPage() {
         name: '',
         phone: '',
         line1: '',
-        district: 'Dhaka',
+        district: '',
         area: '',
         label: '',
       });
@@ -484,6 +477,14 @@ export default function CheckoutPage() {
   const submit = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (submitting.current) return;
+    if (!shippingConfig || settingsLoadError) {
+      toast.error('Delivery settings are unavailable. Please try again later.');
+      return;
+    }
+    if (!paymentConfig.codEnabled && !paymentConfig.bkashEnabled && !paymentConfig.nagadEnabled) {
+      toast.error('No payment methods are configured for this store.');
+      return;
+    }
     const e = validate();
     setErrors(e);
     if (Object.keys(e).length) {
@@ -509,7 +510,7 @@ export default function CheckoutPage() {
 
     try {
       let finalAddress = address;
-      if (addressId === 'new') {
+      if (user && addressId === 'new') {
         try {
           const savedResult = await saveAddress({
             ...address,
@@ -546,10 +547,6 @@ export default function CheckoutPage() {
         total: totals.total,
       });
 
-      if (typeof window !== 'undefined') {
-        sessionStorage.removeItem('tanti.coupon');
-      }
-
       if (!order) {
         toast.error('Could not place order. Please try again.');
         submitting.current = false;
@@ -570,6 +567,36 @@ export default function CheckoutPage() {
 
   if (isCheckoutBootstrapping) {
     return <CheckoutSkeleton />;
+  }
+  if (settingsLoadError) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 text-center">
+        <h1 className="text-xl font-semibold">Checkout settings unavailable</h1>
+        <p className="mt-2 text-sm text-ink-muted">
+          Please try again later or contact the store.
+        </p>
+      </div>
+    );
+  }
+  if (!shippingConfig) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 text-center">
+        <h1 className="text-xl font-semibold">Delivery is not configured</h1>
+        <p className="mt-2 text-sm text-ink-muted">
+          This store has not configured delivery rates yet.
+        </p>
+      </div>
+    );
+  }
+  if (!paymentConfig.codEnabled && !paymentConfig.bkashEnabled && !paymentConfig.nagadEnabled) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 text-center">
+        <h1 className="text-xl font-semibold">Payment is not configured</h1>
+        <p className="mt-2 text-sm text-ink-muted">
+          This store has not enabled a payment method yet.
+        </p>
+      </div>
+    );
   }
 
   return (
@@ -644,7 +671,12 @@ export default function CheckoutPage() {
           shippingIsFree={isFreeShipping || shippingId === 'pickup'}
           paymentMethod={payment}
           hasIssues={hasIssues}
-          canPlaceOrder={active.length > 0 && settingsLoaded}
+          canPlaceOrder={
+            active.length > 0 &&
+            settingsLoaded &&
+            Boolean(address.district.trim()) &&
+            Boolean(shippingMethodName)
+          }
           consent={consent}
           onConsentChange={setConsent}
           consentError={errors.consent}

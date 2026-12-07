@@ -13,11 +13,12 @@ import {
   ChevronUp,
   SlidersHorizontal,
   Upload,
-  Link as LinkIcon,
   Image as ImageIcon,
   Trash2,
   UploadCloud,
+  FolderOpen,
 } from 'lucide-react';
+import { MediaPickerModal } from '@/components/dashboard/admin/media/MediaPickerModal';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { Textarea } from '@/components/ui/Textarea';
@@ -25,7 +26,6 @@ import { Select } from '@/components/ui/Select';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
 import { cn } from '@/lib/utils';
-import { images } from '@/data/images';
 import { collectionService } from '@/services/collection-service';
 import type { Product } from '@/types/product';
 import type { CollectionItem, CollectionType, CollectionRule } from '@/types/collection';
@@ -148,6 +148,7 @@ function CollectionForm({
 
   const [productSelectedImage, setProductSelectedImage] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Automated Rule Matches
@@ -188,9 +189,6 @@ function CollectionForm({
         imgs.push(p.images[0]);
       }
     });
-    if (imgs.length === 0) {
-      return [images.hero, images.saree, images.coord, images.bag];
-    }
     return imgs.slice(0, 8);
   }, [type, ruleMatches, products, selectedProductSlugs]);
 
@@ -274,13 +272,12 @@ function CollectionForm({
       finalImage = urlImage.trim();
     } else if (imageMode === 'products' && productSelectedImage) {
       finalImage = productSelectedImage;
-    } else {
-      // Fallback only if the active mode was left completely empty
+    } else if (imageMode === 'products') {
       finalImage =
         (type === 'rule'
           ? ruleMatches[0]?.images?.[0]
           : products.find((p) => selectedProductSlugs.includes(p.slug))?.images?.[0]) ||
-        images.hero;
+        '';
     }
 
     const finalDescription =
@@ -461,11 +458,14 @@ function CollectionForm({
                     title={`${p.title} (৳${p.salePrice ?? p.price})`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={p.images?.[0] || images.hero}
-                      alt={p.title}
-                      className="h-full w-full object-cover transition-transform group-hover:scale-110"
-                    />
+                    {p.images?.[0] ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={p.images[0]}
+                        alt={p.title}
+                        className="h-full w-full object-cover transition-transform group-hover:scale-110"
+                      />
+                    ) : null}
                   </div>
                 ))}
                 {ruleMatches.length > 10 && (
@@ -564,11 +564,14 @@ function CollectionForm({
 
                     <div className="h-10 w-9 shrink-0 overflow-hidden rounded bg-subtle">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={p.images?.[0] || images.hero}
-                        alt={p.title}
-                        className="h-full w-full object-cover"
-                      />
+                      {p.images?.[0] ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={p.images[0]}
+                          alt={p.title}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : null}
                     </div>
 
                     <div className="min-w-0 flex-1">
@@ -622,7 +625,7 @@ function CollectionForm({
 
             <button
               type="button"
-              onClick={() => setImageMode('url')}
+              onClick={() => setMediaPickerOpen(true)}
               className={cn(
                 'flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-all cursor-pointer',
                 imageMode === 'url'
@@ -630,8 +633,8 @@ function CollectionForm({
                   : 'text-ink-muted hover:text-ink'
               )}
             >
-              <LinkIcon className="h-3.5 w-3.5" />
-              <span>Image URL</span>
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>Media Library</span>
             </button>
 
             <button
@@ -649,6 +652,22 @@ function CollectionForm({
             </button>
           </div>
         </div>
+
+        <MediaPickerModal
+          open={mediaPickerOpen}
+          onClose={() => setMediaPickerOpen(false)}
+          selectedUrls={urlImage ? [urlImage] : []}
+          title="Select collection banner from Media Library"
+          onSelect={(urls) => {
+            if (urls[0]) {
+              setUploadedImage(null);
+              setProductSelectedImage('');
+              setUrlImage(urls[0]);
+              setImageMode('url');
+              toast.success('Collection banner selected from Media Library');
+            }
+          }}
+        />
 
         {/* 1. FILE UPLOAD MODE */}
         {imageMode === 'upload' && (
@@ -743,33 +762,55 @@ function CollectionForm({
           </div>
         )}
 
-        {/* 2. DIRECT IMAGE URL MODE */}
+        {/* 2. MEDIA LIBRARY MODE */}
         {imageMode === 'url' && (
           <div className="space-y-3 pt-1">
-            <div className="flex flex-col sm:flex-row gap-4 items-start">
+            <div className="flex flex-col sm:flex-row gap-4 items-start rounded-xl border border-line bg-canvas/30 p-3.5">
               <div className="relative aspect-[16/9] w-full sm:w-44 shrink-0 overflow-hidden rounded-lg border border-line bg-subtle">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={urlImage.trim() || images.hero}
-                  alt="URL Preview"
-                  className="h-full w-full object-cover"
-                />
+                {urlImage.trim() ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={urlImage.trim()}
+                    alt="Selected banner"
+                    className="h-full w-full object-cover"
+                  />
+                ) : null}
                 <span className="absolute bottom-1 right-1 rounded bg-ink/75 px-1.5 py-0.5 text-xs font-medium text-white">
-                  {urlImage.trim() ? 'Active URL' : 'Default'}
+                  {urlImage.trim() ? 'Media Library' : 'No image selected'}
                 </span>
               </div>
 
-              <div className="flex-1 w-full space-y-2">
-                <Input
-                  label="Direct Image URL"
-                  placeholder="https://example.com/images/banner.jpg"
-                  value={urlImage}
-                  onChange={(e) => setUrlImage(e.target.value)}
-                  className="text-xs"
-                />
-                <p className="text-xs text-ink-muted">
-                  Paste any public image link. This URL will be used exclusively as the collection cover.
+              <div className="flex-1 w-full space-y-2 py-0.5">
+                <p className="text-xs font-semibold text-ink">
+                  {urlImage.trim() ? 'Selected from Media Library' : 'Choose a banner from Media Library'}
                 </p>
+                <p className="text-xs text-ink-muted">
+                  Pick any uploaded store asset from your Media Library for this collection banner.
+                </p>
+                <div className="flex items-center gap-2 pt-1">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setMediaPickerOpen(true)}
+                    className="text-xs h-7.5 px-2.5 cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 mr-1" />
+                    {urlImage.trim() ? 'Change image' : 'Browse Media Library'}
+                  </Button>
+                  {urlImage.trim() && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setUrlImage('')}
+                      className="text-xs h-7.5 px-2.5 text-danger hover:bg-danger/10 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5 mr-1" />
+                      Remove
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -781,11 +822,14 @@ function CollectionForm({
             <div className="flex flex-col sm:flex-row gap-4 items-start">
               <div className="relative aspect-[16/9] w-full sm:w-44 shrink-0 overflow-hidden rounded-lg border border-line bg-subtle">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={productSelectedImage || suggestedImages[0] || images.hero}
-                  alt="Product Selected"
-                  className="h-full w-full object-cover"
-                />
+                {productSelectedImage || suggestedImages[0] ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={productSelectedImage || suggestedImages[0]}
+                    alt="Product Selected"
+                    className="h-full w-full object-cover"
+                  />
+                ) : null}
                 <span className="absolute bottom-1 right-1 rounded bg-clay px-1.5 py-0.5 text-xs font-medium text-white">
                   From Product
                 </span>
@@ -838,9 +882,9 @@ function CollectionForm({
           <span>Active image source:</span>
           <span className="font-semibold text-ink capitalize flex items-center gap-1">
             {imageMode === 'upload' && <Upload className="h-3 w-3 text-clay" />}
-            {imageMode === 'url' && <LinkIcon className="h-3 w-3 text-clay" />}
+            {imageMode === 'url' && <FolderOpen className="h-3 w-3 text-clay" />}
             {imageMode === 'products' && <ImageIcon className="h-3 w-3 text-clay" />}
-            {imageMode === 'upload' ? 'Local File Upload' : imageMode === 'url' ? 'External URL' : 'Product Selection'}
+            {imageMode === 'upload' ? 'Local File Upload' : imageMode === 'url' ? 'Media Library' : 'Product Selection'}
           </span>
         </div>
       </div>

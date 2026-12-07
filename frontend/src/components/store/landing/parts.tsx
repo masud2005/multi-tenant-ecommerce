@@ -11,6 +11,7 @@ import type { Product } from '@/types';
 import { discountPercent, productPrice } from '@/utils/pricing';
 import { formatBDT } from '@/utils/format';
 import { cn } from '@/utils/cn';
+import { storeService } from '@/services/store-service';
 
 export function padSlide(value: number) {
   return String(value).padStart(2, '0');
@@ -222,15 +223,28 @@ export function NewsletterBand({
   tone: 'ink' | 'surface';
 }) {
   const [email, setEmail] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const subscribe = (event: React.FormEvent) => {
+  const subscribe = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!/^\S+@\S+\.\S+$/.test(email)) {
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) {
       toast.error('Enter a valid email address.');
       return;
     }
-    setEmail('');
-    toast.success('You are on the list. Newsletter delivery connects later.');
+    setSubmitting(true);
+    try {
+      await storeService.subscribeNewsletter(email.trim());
+      setEmail('');
+      toast.success('You are subscribed to store updates.');
+    } catch (err: unknown) {
+      const message =
+        err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+          ? err.message
+          : 'Could not subscribe right now. Please try again.';
+      toast.error(message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const ink = tone === 'ink';
@@ -279,12 +293,13 @@ export function NewsletterBand({
             />
             <button
               type="submit"
+              disabled={submitting}
               className={cn(
-                'inline-flex h-12 min-h-[48px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl px-6 text-sm font-semibold transition-all cursor-pointer shadow-xs active:scale-[0.99] shrink-0',
+                'inline-flex h-12 min-h-[48px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl px-6 text-sm font-semibold transition-all cursor-pointer shadow-xs active:scale-[0.99] shrink-0 disabled:opacity-60 disabled:cursor-not-allowed',
                 ink ? 'bg-clay hover:bg-clay-dark text-white' : 'bg-ink hover:bg-ink/90 text-canvas'
               )}
             >
-              Subscribe
+              {submitting ? 'Saving...' : 'Subscribe'}
               <ArrowRight className="h-4 w-4" aria-hidden />
             </button>
           </form>

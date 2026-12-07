@@ -45,11 +45,6 @@ export class NotificationGateway
         (bearer ? bearer.replace(/^Bearer\s+/i, '') : undefined) ||
         textField(client.handshake.query, 'token');
 
-      const tenantId =
-        textField(client.handshake.auth, 'tenantId') ||
-        textField(client.handshake.headers, 'x-tenant-id') ||
-        textField(client.handshake.query, 'tenantId');
-
       if (token) {
         try {
           const secret =
@@ -60,7 +55,7 @@ export class NotificationGateway
             await this.jwtService.verifyAsync(token, { secret }),
           );
           client.userId = payload.sub || payload.id;
-          client.tenantId = payload.tenantId || tenantId;
+          client.tenantId = payload.tenantId;
           client.role = payload.role;
 
           if (client.userId) {
@@ -71,7 +66,10 @@ export class NotificationGateway
             );
           }
 
-          if (client.tenantId) {
+          if (
+            client.tenantId &&
+            (client.role === 'OWNER' || client.role === 'STAFF')
+          ) {
             const tenantRoom = `tenant_${client.tenantId}`;
             await client.join(tenantRoom);
           }

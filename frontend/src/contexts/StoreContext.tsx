@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useMemo, useCallback } from 'react';
+import { useTenant } from './TenantContext';
 import type { CartItem } from '@/types/commerce';
 import {
   type User,
@@ -19,18 +20,20 @@ export type { User, PlaceOrderInput, StoreContextValue };
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
-export function StoreProvider({ children }: { children: React.ReactNode }) {
+export function StoreProvider({ children, storefront = true }: { children: React.ReactNode; storefront?: boolean }) {
   // 1. Authentication & Customer Profile State
   const auth = useStoreAuth();
 
   // 2. Shopping Cart & Inventory State
-  const cartState = useStoreCart(auth.user);
+  const { tenant } = useTenant();
+  const guestCheckout = storefront && (tenant.settings?.flags?.guest ?? tenant.settings?.guestCheckout) === true;
+  const cartState = useStoreCart(auth.user, guestCheckout);
 
   // 3. Wishlist State & Server Persistence
   const wishlistState = useStoreWishlist(auth.user);
 
   // 4. Product Catalog & Categories State
-  const catalog = useStoreCatalog();
+  const catalog = useStoreCatalog(storefront);
 
   // 5. Orders, Returns & Reviews State
   const ordersState = useStoreOrders(
@@ -46,12 +49,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     auth.logout();
     cartState.setCart([]);
     wishlistState.setWishlist([]);
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem('tanti.cart');
-        localStorage.removeItem('tanti.wishlist');
-      } catch {}
-    }
   }, [auth, cartState, wishlistState]);
 
   // 7. Modals, Drawers & UI Navigation State
@@ -91,6 +88,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       wishlist: wishlistState.wishlist,
       wishlistProducts: wishlistState.wishlistProducts,
       isWishlistLoading: wishlistState.isWishlistLoading,
+      wishlistLoadError: wishlistState.wishlistLoadError,
       refreshWishlist: wishlistState.loadWishlistFromBackend,
       toggleWishlist: wishlistState.toggleWishlist,
 
