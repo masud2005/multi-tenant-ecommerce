@@ -45,7 +45,6 @@ export class NotificationGateway
         (bearer ? bearer.replace(/^Bearer\s+/i, '') : undefined) ||
         textField(client.handshake.query, 'token');
 
-
       if (token) {
         try {
           const secret =
@@ -67,7 +66,10 @@ export class NotificationGateway
             );
           }
 
-          if (client.tenantId && (client.role === 'OWNER' || client.role === 'STAFF')) {
+          if (
+            client.tenantId &&
+            (client.role === 'OWNER' || client.role === 'STAFF')
+          ) {
             const tenantRoom = `tenant_${client.tenantId}`;
             await client.join(tenantRoom);
           }

@@ -17,43 +17,55 @@ import { RBAC_OVERRIDE_KEY } from './common/decorators/rbac.decorator';
 import { ConflictException } from './common/exceptions/business.exception';
 import { PaymentMethod } from '../prisma/generated/client';
 
-describe('Security & Storefront Audit Verification', () => {
-  describe('Admin Customers API', () => {
-    it('attaches JwtAuthGuard and TenantRbacGuard on CustomerController', () => {
-      const guards = Reflect.getMetadata(GUARDS_METADATA, CustomerController) as unknown[];
+const resolved = <T>(value: T): Promise<T> => Promise.resolve(value);
+
+void describe('Security & Storefront Audit Verification', () => {
+  void describe('Admin Customers API', () => {
+    void it('attaches JwtAuthGuard and TenantRbacGuard on CustomerController', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        CustomerController,
+      ) as unknown[];
       assert.ok(guards.includes(JwtAuthGuard));
       assert.ok(guards.includes(TenantRbacGuard));
     });
 
-    it('rejects requests without tenantId instead of falling back to oldest tenant', async () => {
+    void it('rejects requests without tenantId instead of falling back to oldest tenant', async () => {
       let tenantLookupCalled = false;
       const prisma = {
         tenant: {
-          findFirst: async () => {
+          findFirst: () => {
             tenantLookupCalled = true;
-            return { id: 'old-tenant' };
+            return resolved({ id: 'old-tenant' });
           },
         },
-        customerProfile: { findMany: async () => [] },
+        customerProfile: { findMany: () => resolved([]) },
       };
       const service = new CustomerService(prisma as never);
-      await assert.rejects(() => service.findAll({}, undefined), ConflictException);
+      await assert.rejects(
+        () => service.findAll({}, undefined),
+        ConflictException,
+      );
       assert.equal(tenantLookupCalled, false);
     });
   });
 
-  describe('Chat isolation & verified socket identity', () => {
-    it('blocks chat history when tenantId is missing or conversation belongs to another tenant', async () => {
+  void describe('Chat isolation & verified socket identity', () => {
+    void it('blocks chat history when tenantId is missing or conversation belongs to another tenant', async () => {
       let lastWhere: Record<string, unknown> | undefined;
       const prisma = {
         conversation: {
-          findFirst: async (args: { where: Record<string, unknown> }) => {
+          findFirst: (args: { where: Record<string, unknown> }) => {
             lastWhere = args.where;
-            return null;
+            return resolved(null);
           },
         },
       };
-      const service = new ChatService(prisma as never, {} as never, {} as never);
+      const service = new ChatService(
+        prisma as never,
+        {} as never,
+        {} as never,
+      );
 
       await assert.rejects(
         () => service.getChatHistory('conv-1', 'OWNER', undefined),
@@ -68,24 +80,36 @@ describe('Security & Storefront Audit Verification', () => {
       assert.equal(lastWhere?.tenantId, 'tenant-b');
     });
 
-    it('resolves socket identity from verified DB membership and rejects inactive/unrelated users', async () => {
-      let memberRecord: { isOwner: boolean; status: string; deletedAt: Date | null } | null = null;
+    void it('resolves socket identity from verified DB membership and rejects inactive/unrelated users', async () => {
+      let memberRecord: {
+        isOwner: boolean;
+        status: string;
+        deletedAt: Date | null;
+      } | null = null;
       const prisma = {
         user: {
-          findUnique: async () => ({
-            id: 'u-1',
-            role: 'STAFF',
-            status: 'ACTIVE',
-            name: 'Staff',
-            email: 'staff@store.test',
-          }),
+          findUnique: () =>
+            resolved({
+              id: 'u-1',
+              role: 'STAFF',
+              status: 'ACTIVE',
+              name: 'Staff',
+              email: 'staff@store.test',
+            }),
         },
         tenantMember: {
-          findUnique: async () => memberRecord,
+          findUnique: () => resolved(memberRecord),
         },
       };
-      const service = new ChatService(prisma as never, {} as never, {} as never);
-      assert.equal(await service.resolveSocketIdentity('u-1', 'tenant-other'), null);
+      const service = new ChatService(
+        prisma as never,
+        {} as never,
+        {} as never,
+      );
+      assert.equal(
+        await service.resolveSocketIdentity('u-1', 'tenant-other'),
+        null,
+      );
 
       memberRecord = { isOwner: false, status: 'active', deletedAt: null };
       assert.deepEqual(await service.resolveSocketIdentity('u-1', 'tenant-a'), {
@@ -96,23 +120,28 @@ describe('Security & Storefront Audit Verification', () => {
     });
   });
 
-  describe('Guest order privacy', () => {
-    it('blocks unauthenticated or non-owner access to order details', async () => {
+  void describe('Guest order privacy', () => {
+    void it('blocks unauthenticated or non-owner access to order details', async () => {
       const prisma = {
         order: {
-          findUnique: async () => ({
-            id: 'ord-1',
-            number: 'OR-10501',
-            tenantId: 'tenant-a',
-            customerId: 'cust-1',
-            deletedAt: null,
-          }),
+          findUnique: () =>
+            resolved({
+              id: 'ord-1',
+              number: 'OR-10501',
+              tenantId: 'tenant-a',
+              customerId: 'cust-1',
+              deletedAt: null,
+            }),
         },
         customerProfile: {
-          findFirst: async () => ({ id: 'cust-2' }),
+          findFirst: () => resolved({ id: 'cust-2' }),
         },
       };
-      const service = new OrderService(prisma as never, {} as never, {} as never);
+      const service = new OrderService(
+        prisma as never,
+        {} as never,
+        {} as never,
+      );
 
       await assert.rejects(
         () => service.getOrderByNumber('OR-10501', 'tenant-a', undefined),
@@ -125,17 +154,22 @@ describe('Security & Storefront Audit Verification', () => {
       );
     });
 
-    it('returns only minimal status from guest track endpoint when phone matches', async () => {
+    void it('returns only minimal status from guest track endpoint when phone matches', async () => {
       const prisma = {
         order: {
-          findFirst: async () => ({
-            number: 'OR-10501',
-            status: 'CONFIRMED',
-            phone: '01712345678',
-          }),
+          findFirst: () =>
+            resolved({
+              number: 'OR-10501',
+              status: 'CONFIRMED',
+              phone: '01712345678',
+            }),
         },
       };
-      const service = new OrderService(prisma as never, {} as never, {} as never);
+      const service = new OrderService(
+        prisma as never,
+        {} as never,
+        {} as never,
+      );
 
       const res = await service.track('or-10501', '+8801712345678', 'tenant-a');
       assert.deepEqual(res.data, { number: 'OR-10501', status: 'confirmed' });
@@ -147,7 +181,7 @@ describe('Security & Storefront Audit Verification', () => {
     });
   });
 
-  describe('Checkout pricing & stock validation', () => {
+  void describe('Checkout pricing & stock validation', () => {
     const baseDto = {
       customerName: 'Test Buyer',
       phone: '01712345678',
@@ -177,134 +211,185 @@ describe('Security & Storefront Audit Verification', () => {
       ],
     };
 
-    it('rejects tampered client totals using server-side variant prices', async () => {
+    void it('rejects tampered client totals using server-side variant prices', async () => {
       let orderCreated = false;
       const tx = {
-        $queryRaw: async () => [],
+        $queryRaw: () => resolved([]),
         order: {
-          count: async () => 1,
-          create: async () => {
+          count: () => resolved(1),
+          create: () => {
             orderCreated = true;
-            return {};
+            return resolved({});
           },
         },
         productVariant: {
-          findMany: async () => [
-            {
-              id: 'var-1',
-              productId: 'prod-1',
-              color: 'Red',
-              size: 'M',
-              sku: 'SKU-1',
-              price: 1500,
-              salePrice: null,
-              stock: 10,
-              reserved: 0,
-              product: { title: 'Kurta', images: [{ url: 'https://img/1.jpg' }] },
-            },
-          ],
-          updateMany: async () => ({ count: 1 }),
+          findMany: () =>
+            resolved([
+              {
+                id: 'var-1',
+                productId: 'prod-1',
+                color: 'Red',
+                size: 'M',
+                sku: 'SKU-1',
+                price: 1500,
+                salePrice: null,
+                stock: 10,
+                reserved: 0,
+                product: {
+                  title: 'Kurta',
+                  images: [{ url: 'https://img/1.jpg' }],
+                },
+              },
+            ]),
+          updateMany: () => resolved({ count: 1 }),
         },
       };
       const prisma = {
-        customerProfile: { findFirst: async () => ({ id: 'cust-1' }) },
+        customerProfile: { findFirst: () => resolved({ id: 'cust-1' }) },
         tenant: {
-          findUnique: async () => ({
-            settings: { shipping: { insideDhaka: 70, freeDeliveryThreshold: 5000 } },
-          }),
+          findUnique: () =>
+            resolved({
+              settings: {
+                shipping: { insideDhaka: 70, freeDeliveryThreshold: 5000 },
+              },
+            }),
         },
-        $transaction: async (cb: (t: typeof tx) => unknown) => cb(tx),
+        $transaction: (cb: (t: typeof tx) => unknown) =>
+          Promise.resolve(cb(tx)),
       };
 
-      const service = new OrderService(prisma as never, {} as never, {} as never);
+      const service = new OrderService(
+        prisma as never,
+        {} as never,
+        {} as never,
+      );
       await assert.rejects(
-        () => service.createOrder('tenant-a', 'user-1', { ...baseDto, total: 100 }),
+        () =>
+          service.createOrder('tenant-a', 'user-1', { ...baseDto, total: 100 }),
         BadRequestException,
       );
       assert.equal(orderCreated, false);
     });
 
-    it('aborts transaction when atomic stock decrement updates 0 rows', async () => {
+    void it('aborts transaction when atomic stock decrement updates 0 rows', async () => {
       const tx = {
-        $queryRaw: async () => [],
+        $queryRaw: () => resolved([]),
         order: {
-          count: async () => 1,
-          create: async () => ({ id: 'ord-1', number: 'OR-10501', total: 3070, items: [] }),
+          count: () => resolved(1),
+          create: () =>
+            resolved({
+              id: 'ord-1',
+              number: 'OR-10501',
+              total: 3070,
+              items: [],
+            }),
         },
         productVariant: {
-          findMany: async () => [
-            {
-              id: 'var-1',
-              productId: 'prod-1',
-              color: 'Red',
-              size: 'M',
-              sku: 'SKU-1',
-              price: 1500,
-              salePrice: null,
-              stock: 2,
-              reserved: 0,
-              product: { title: 'Kurta', images: [{ url: 'https://img/1.jpg' }] },
-            },
-          ],
-          updateMany: async () => ({ count: 0 }),
+          findMany: () =>
+            resolved([
+              {
+                id: 'var-1',
+                productId: 'prod-1',
+                color: 'Red',
+                size: 'M',
+                sku: 'SKU-1',
+                price: 1500,
+                salePrice: null,
+                stock: 2,
+                reserved: 0,
+                product: {
+                  title: 'Kurta',
+                  images: [{ url: 'https://img/1.jpg' }],
+                },
+              },
+            ]),
+          updateMany: () => resolved({ count: 0 }),
         },
       };
       const prisma = {
-        customerProfile: { findFirst: async () => ({ id: 'cust-1' }) },
+        customerProfile: { findFirst: () => resolved({ id: 'cust-1' }) },
         tenant: {
-          findUnique: async () => ({
-            settings: { shipping: { insideDhaka: 70, freeDeliveryThreshold: 5000 } },
-          }),
+          findUnique: () =>
+            resolved({
+              settings: {
+                shipping: { insideDhaka: 70, freeDeliveryThreshold: 5000 },
+              },
+            }),
         },
-        $transaction: async (cb: (t: typeof tx) => unknown) => cb(tx),
+        $transaction: (cb: (t: typeof tx) => unknown) =>
+          Promise.resolve(cb(tx)),
       };
 
-      const service = new OrderService(prisma as never, {} as never, {} as never);
+      const service = new OrderService(
+        prisma as never,
+        {} as never,
+        {} as never,
+      );
       await assert.rejects(
-        () => service.createOrder('tenant-a', 'user-1', { ...baseDto, subtotal: 3000, total: 3070 }),
+        () =>
+          service.createOrder('tenant-a', 'user-1', {
+            ...baseDto,
+            subtotal: 3000,
+            total: 3070,
+          }),
         /Item stock changed\. Refresh your cart\./,
       );
     });
   });
 
-  describe('Theme permissions & draft isolation', () => {
-    it('enforces theme update RBAC permission on write routes', () => {
-      const methods = ['update', 'create', 'publish', 'restoreVersion', 'updateLanding'] as const;
+  void describe('Theme permissions & draft isolation', () => {
+    void it('enforces theme update RBAC permission on write routes', () => {
+      const methods = [
+        'update',
+        'create',
+        'publish',
+        'restoreVersion',
+        'updateLanding',
+      ] as const;
       for (const method of methods) {
-        const meta = Reflect.getMetadata(RBAC_OVERRIDE_KEY, ThemeController.prototype[method]);
+        const meta: unknown = Reflect.getMetadata(
+          RBAC_OVERRIDE_KEY,
+          ThemeController.prototype[method],
+        );
         assert.deepEqual(meta, { module: 'theme', action: 'update' });
       }
     });
 
-    it('snapshots live baseline before first draft update so live storefront is unaffected', async () => {
+    void it('snapshots live baseline before first draft update so live storefront is unaffected', async () => {
       let createdVersion: Record<string, unknown> | undefined;
       const prisma = {
         tenantTheme: {
-          findFirst: async () => ({ id: 'theme-1', tenantId: 'tenant-a' }),
-          findUnique: async () => ({
-            id: 'theme-1',
-            isLive: true,
-            primaryColor: '#111111',
-            secondaryColor: '#222222',
-            accentColor: '#333333',
-            canvasColor: '#FFFFFF',
-            surfaceColor: '#F5F5F5',
-            inkColor: '#000000',
-            fontHeading: 'Fraunces',
-            fontBody: 'Inter',
-            borderRadius: '0.5rem',
-            cardStyle: 'portrait',
-            themeStyle: 'solid',
-            customCss: null,
-            sections: [],
-            _count: { versions: 0 },
-          }),
-          update: async () => ({ id: 'theme-1', primaryColor: '#FF0000', sections: [] }),
+          findFirst: () => resolved({ id: 'theme-1', tenantId: 'tenant-a' }),
+          findUnique: () =>
+            resolved({
+              id: 'theme-1',
+              isLive: true,
+              primaryColor: '#111111',
+              secondaryColor: '#222222',
+              accentColor: '#333333',
+              canvasColor: '#FFFFFF',
+              surfaceColor: '#F5F5F5',
+              inkColor: '#000000',
+              fontHeading: 'Fraunces',
+              fontBody: 'Inter',
+              borderRadius: '0.5rem',
+              cardStyle: 'portrait',
+              themeStyle: 'solid',
+              customCss: null,
+              sections: [],
+              _count: { versions: 0 },
+            }),
+          update: () =>
+            resolved({
+              id: 'theme-1',
+              primaryColor: '#FF0000',
+              sections: [],
+            }),
         },
         themeVersion: {
-          create: async (args: { data: Record<string, unknown> }) => {
+          create: (args: { data: Record<string, unknown> }) => {
             createdVersion = args.data;
-            return { id: 'ver-1' };
+            return resolved({ id: 'ver-1' });
           },
         },
       };
@@ -315,20 +400,22 @@ describe('Security & Storefront Audit Verification', () => {
     });
   });
 
-  describe('Storefront engagement & collection isolation', () => {
-    it('saves newsletter subscriptions to customerProfile with marketingConsent', async () => {
+  void describe('Storefront engagement & collection isolation', () => {
+    void it('saves newsletter subscriptions to customerProfile with marketingConsent', async () => {
       let createdProfile: Record<string, unknown> | undefined;
       const prisma = {
         customerProfile: {
-          findUnique: async () => null,
-          create: async (args: { data: Record<string, unknown> }) => {
+          findUnique: () => resolved(null),
+          create: (args: { data: Record<string, unknown> }) => {
             createdProfile = args.data;
-            return { id: 'cp-1' };
+            return resolved({ id: 'cp-1' });
           },
         },
       };
       const service = new StoreService(prisma as never);
-      const res = await service.subscribeNewsletter('tenant-a', { email: 'reader@example.com' });
+      const res = await service.subscribeNewsletter('tenant-a', {
+        email: 'reader@example.com',
+      });
       assert.deepEqual(res.data, { subscribed: true });
       assert.equal(createdProfile?.tenantId, 'tenant-a');
       assert.equal(createdProfile?.email, 'reader@example.com');
@@ -336,19 +423,24 @@ describe('Security & Storefront Audit Verification', () => {
       assert.deepEqual(createdProfile?.tags, ['newsletter']);
     });
 
-    it('validates published product and persists stock/price alerts as support tickets', async () => {
+    void it('validates published product and persists stock/price alerts as support tickets', async () => {
       let ticketCreated = false;
       const prisma = {
         product: {
-          findFirst: async () => ({ id: 'p-1', title: 'Silk Saree', slug: 'silk-saree' }),
+          findFirst: () =>
+            resolved({
+              id: 'p-1',
+              title: 'Silk Saree',
+              slug: 'silk-saree',
+            }),
         },
         customerProfile: {
-          findFirst: async () => null,
+          findFirst: () => resolved(null),
         },
         supportTicket: {
-          create: async () => {
+          create: () => {
             ticketCreated = true;
-            return { id: 't-1', status: 'open' };
+            return resolved({ id: 't-1', status: 'open' });
           },
         },
       };
@@ -364,16 +456,16 @@ describe('Security & Storefront Audit Verification', () => {
       assert.equal(ticketCreated, true);
     });
 
-    it('rejects collection lookup without tenantId', async () => {
+    void it('rejects collection lookup without tenantId', async () => {
       let tenantLookupCalled = false;
       const prisma = {
         tenant: {
-          findFirst: async () => {
+          findFirst: () => {
             tenantLookupCalled = true;
-            return { id: 'old-tenant' };
+            return resolved({ id: 'old-tenant' });
           },
         },
-        collection: { findFirst: async () => null },
+        collection: { findFirst: () => resolved(null) },
       };
       const service = new CollectionService(prisma as never, {} as never);
       await assert.rejects(() => service.findOne('summer', undefined, true));

@@ -52,7 +52,9 @@ export class StoreController {
   @Post('alerts')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Create a back-in-stock or price drop alert request' })
+  @ApiOperation({
+    summary: 'Create a back-in-stock or price drop alert request',
+  })
   async createProductAlert(
     @Body() dto: CreateProductAlertDto,
     @Req() request: StoreRequest,
