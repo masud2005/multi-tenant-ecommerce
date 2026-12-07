@@ -228,13 +228,15 @@ export class CollectionService {
       where: {
         tenantId,
         deletedAt: null,
-        ...(storefront ? {
-          isActive: true,
-          AND: [
-            { OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }] },
-            { OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
-          ],
-        } : {}),
+        ...(storefront
+          ? {
+              isActive: true,
+              AND: [
+                { OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }] },
+                { OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
+              ],
+            }
+          : {}),
       },
       include: {
         _count: {
@@ -262,13 +264,15 @@ export class CollectionService {
         OR: [{ id: idOrSlug }, { slug: idOrSlug }],
         tenantId: targetTenantId,
         deletedAt: null,
-        ...(storefront ? {
-          isActive: true,
-          AND: [
-            { OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }] },
-            { OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
-          ],
-        } : {}),
+        ...(storefront
+          ? {
+              isActive: true,
+              AND: [
+                { OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }] },
+                { OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
+              ],
+            }
+          : {}),
       },
       include: {
         products: {

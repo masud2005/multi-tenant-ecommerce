@@ -37,7 +37,6 @@ export const adminNavItems: NavItem[] = [
     href: '/admin/orders',
     icon: 'ShoppingCart',
     category: 'Sales',
-    badge: 5,
     module: 'orders',
   },
   {
@@ -45,7 +44,6 @@ export const adminNavItems: NavItem[] = [
     href: '/admin/returns',
     icon: 'RotateCcw',
     category: 'Sales',
-    badge: 2,
     module: 'returns',
   },
   {
@@ -111,7 +109,6 @@ export const adminNavItems: NavItem[] = [
     href: '/admin/reviews',
     icon: 'Star',
     category: 'Customers',
-    badge: 3,
     module: 'reviews',
   },
   // Growth
@@ -215,7 +212,6 @@ export const managerNavItems: NavItem[] = [
     href: '/manager/orders',
     icon: 'ShoppingCart',
     category: 'Sales',
-    badge: 5,
     module: 'orders',
   },
   {

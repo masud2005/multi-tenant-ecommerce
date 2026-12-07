@@ -10,10 +10,9 @@ import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
 import { ModuleGate } from '@/components/dashboard/shared/ModuleGate';
 import { Drawer } from '@/components/ui/Drawer';
-import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/button';
-import { ImageUploadField } from '@/components/ui/ImageUploadField';
+import { BulkMediaUploadModal } from '@/components/dashboard/admin/media/BulkMediaUploadModal';
 import { cn } from '@/utils/cn';
 
 export default function AdminMediaPage() {
@@ -28,16 +27,11 @@ export default function AdminMediaPage() {
 
   // Upload modal state
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploadPreviewUrl, setUploadPreviewUrl] = useState('');
-  const [uploadAlt, setUploadAlt] = useState('');
 
   const [metrics, setMetrics] = useState({
     total: 0,
     noAltCount: 0,
     unusedCount: 0,
-    storageUsedFormatted: '0 MB',
-    storageLimitFormatted: '10 GB',
-    storagePercent: 0,
   });
 
   // Fetch media from backend
@@ -110,16 +104,6 @@ export default function AdminMediaPage() {
 
   const closeUploadModal = () => {
     setUploadOpen(false);
-    setUploadPreviewUrl('');
-    setUploadAlt('');
-  };
-
-  const handleUploadComplete = (url: string) => {
-    setUploadPreviewUrl(url);
-    if (url) {
-      closeUploadModal();
-      fetchMedia();
-    }
   };
 
   return (
@@ -146,7 +130,7 @@ export default function AdminMediaPage() {
                 onClick={() => setUploadOpen(true)}
                 className="cursor-pointer"
               >
-                <Upload className="h-4 w-4 mr-1" aria-hidden /> Add Media
+                <Upload className="h-4 w-4 mr-1" aria-hidden /> Upload Media
               </GuardedButton>
             </div>
           }
@@ -192,18 +176,6 @@ export default function AdminMediaPage() {
                 {l}
               </button>
             ))}
-          </div>
-
-          <div className="w-full sm:w-48 text-xs text-ink-muted">
-            <p>
-              {metrics.storageUsedFormatted} of {metrics.storageLimitFormatted} used
-            </p>
-            <div className="mt-1 h-1.5 rounded-full bg-subtle">
-              <div
-                className="h-full rounded-full bg-ink transition-all"
-                style={{ width: `${Math.max(5, Math.min(100, metrics.storagePercent))}%` }}
-              />
-            </div>
           </div>
         </div>
 
@@ -331,29 +303,12 @@ export default function AdminMediaPage() {
           )}
         </Drawer>
 
-        {/* Add Media Modal */}
-        <Modal
+        {/* Bulk / Single Media Upload Modal */}
+        <BulkMediaUploadModal
           open={uploadOpen}
           onClose={closeUploadModal}
-          title="Upload media asset"
-        >
-          <div className="space-y-4 py-2">
-            <ImageUploadField
-              label="Store image"
-              hint="Uploads to Cloudinary and saves in your media library · max 5MB"
-              value={uploadPreviewUrl}
-              onChange={handleUploadComplete}
-              alt={uploadAlt}
-              onAltChange={setUploadAlt}
-              aspectClassName="aspect-[4/3] min-h-[180px]"
-            />
-            <div className="flex justify-end border-t border-line pt-3">
-              <Button type="button" variant="ghost" onClick={closeUploadModal}>
-                Close
-              </Button>
-            </div>
-          </div>
-        </Modal>
+          onUploaded={fetchMedia}
+        />
       </div>
     </ModuleGate>
   );

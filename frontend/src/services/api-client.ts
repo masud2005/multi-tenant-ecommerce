@@ -73,7 +73,11 @@ class ApiClient {
       });
 
       if (!response.ok) {
-        clearAuthSession();
+        // Only wipe cookies when the server confirms the refresh token is invalid/revoked.
+        // Never log the user out on transient 5xx errors or server restarts.
+        if (response.status === 401 || response.status === 403) {
+          clearAuthSession();
+        }
         return null;
       }
 
@@ -92,7 +96,7 @@ class ApiClient {
       }
       return null;
     } catch {
-      clearAuthSession();
+      // Preserve session cookies on temporary network/offline errors
       return null;
     }
   }
@@ -150,8 +154,6 @@ class ApiClient {
         if (newToken) {
           headers['Authorization'] = `Bearer ${newToken}`;
           return this.request<T>(endpoint, { ...options, headers }, true);
-        } else {
-          clearAuthSession();
         }
       }
 

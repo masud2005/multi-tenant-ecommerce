@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -56,7 +55,6 @@ export class ChatController {
   async initCustomerChat(
     @Body() dto: StartConversationDto,
     @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     return this.chatService.initConversation(dto, user, user?.tenantId);
   }
@@ -73,7 +71,6 @@ export class ChatController {
   async getCustomerChatHistory(
     @CurrentUser() user: AuthUser,
     @Param('id') conversationId: string,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     return this.chatService.getChatHistory(
       conversationId,
@@ -94,7 +91,6 @@ export class ChatController {
     @Param('id') conversationId: string,
     @Body() dto: SendMessageDto,
     @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     const customerName = dto.senderName || user?.name || 'Customer';
     const result = await this.chatService.saveMessage(
@@ -126,12 +122,8 @@ export class ChatController {
   async uploadCustomerChatFile(
     @UploadedFile() file: Express.Multer.File,
     @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    return this.chatService.uploadAttachment(
-      file,
-      user?.tenantId, user?.id,
-    );
+    return this.chatService.uploadAttachment(file, user?.tenantId, user?.id);
   }
 
   /**
@@ -141,11 +133,15 @@ export class ChatController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Delete a pending chat attachment from storage' })
-  async deleteCustomerChatFile(@Body() dto: DeleteChatAttachmentDto, @CurrentUser() user: AuthUser) {
+  async deleteCustomerChatFile(
+    @Body() dto: DeleteChatAttachmentDto,
+    @CurrentUser() user: AuthUser,
+  ) {
     return this.chatService.deleteAttachment(
       dto.publicIdOrUrl,
       dto.resourceType,
-      user.tenantId, user.id,
+      user.tenantId,
+      user.id,
     );
   }
 
@@ -159,7 +155,6 @@ export class ChatController {
   async markCustomerRead(
     @CurrentUser() user: AuthUser,
     @Param('id') conversationId: string,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     return this.chatService.markAsRead(
       conversationId,
@@ -183,7 +178,6 @@ export class ChatController {
   async getOwnerConversations(
     @Query() query: ConversationQueryDto,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     const tenantId = user.tenantId;
     return this.chatService.getOwnerConversations(query, tenantId);
@@ -203,7 +197,6 @@ export class ChatController {
   async getOwnerChatHistory(
     @Param('id') conversationId: string,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     const tenantId = user.tenantId;
     return this.chatService.getChatHistory(conversationId, 'OWNER', tenantId);
@@ -222,7 +215,6 @@ export class ChatController {
     @Param('id') conversationId: string,
     @Body() dto: SendMessageDto,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     const tenantId = user.tenantId;
     const senderRole = user?.isOwner ? 'OWNER' : 'STAFF';
@@ -250,7 +242,6 @@ export class ChatController {
   async markOwnerRead(
     @Param('id') conversationId: string,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     const tenantId = user.tenantId;
     return this.chatService.markAsRead(conversationId, 'OWNER', tenantId);
@@ -279,12 +270,8 @@ export class ChatController {
   async uploadOwnerChatFile(
     @UploadedFile() file: Express.Multer.File,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    return this.chatService.uploadAttachment(
-      file,
-      user?.tenantId, user?.id,
-    );
+    return this.chatService.uploadAttachment(file, user?.tenantId, user?.id);
   }
 
   /**
@@ -296,11 +283,15 @@ export class ChatController {
   @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @RbacPermission('customers', 'update')
   @ApiOperation({ summary: 'Delete a pending chat attachment from storage' })
-  async deleteOwnerChatFile(@Body() dto: DeleteChatAttachmentDto, @CurrentUser() user: AuthUser) {
+  async deleteOwnerChatFile(
+    @Body() dto: DeleteChatAttachmentDto,
+    @CurrentUser() user: AuthUser,
+  ) {
     return this.chatService.deleteAttachment(
       dto.publicIdOrUrl,
       dto.resourceType,
-      user.tenantId, user.id,
+      user.tenantId,
+      user.id,
     );
   }
 
@@ -317,7 +308,6 @@ export class ChatController {
     @Param('id') conversationId: string,
     @Body('status') status: string,
     @CurrentUser() user: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     const tenantId = user.tenantId;
     return this.chatService.updateStatus(conversationId, status, tenantId);
