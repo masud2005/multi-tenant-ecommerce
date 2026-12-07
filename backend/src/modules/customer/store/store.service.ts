@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
 import {
@@ -140,10 +144,14 @@ export class StoreService {
 
     const contact = dto.contact.trim();
     const isEmail = /^\S+@\S+\.\S+$/.test(contact);
-    const normalizedPhone = contact.replace(/[\s()-]/g, '').replace(/^\+?880/, '0');
+    const normalizedPhone = contact
+      .replace(/[\s()-]/g, '')
+      .replace(/^\+?880/, '0');
     const isPhone = /^01[3-9]\d{8}$/.test(normalizedPhone);
     if (!isEmail && !isPhone) {
-      throw new BadRequestException('Enter a valid email address or mobile number');
+      throw new BadRequestException(
+        'Enter a valid email address or mobile number',
+      );
     }
 
     const existingCustomer = isEmail
@@ -159,7 +167,8 @@ export class StoreService {
         });
 
     const variantInfo = [dto.color, dto.size].filter(Boolean).join(' / ');
-    const alertLabel = dto.type === 'stock' ? 'Back-in-stock alert' : 'Price drop alert';
+    const alertLabel =
+      dto.type === 'stock' ? 'Back-in-stock alert' : 'Price drop alert';
     const subject = `${alertLabel}: ${product.title}${variantInfo ? ` (${variantInfo})` : ''}`;
 
     const ticket = await this.prisma.supportTicket.create({

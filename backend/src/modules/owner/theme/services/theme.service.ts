@@ -217,7 +217,11 @@ export class ThemeService {
         cardStyle: true,
         themeStyle: true,
         customCss: true,
-        versions: { orderBy: { createdAt: 'desc' }, take: 1, select: { snapshot: true } },
+        versions: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { snapshot: true },
+        },
         publishedAt: true,
         createdAt: true,
         updatedAt: true,
@@ -263,7 +267,9 @@ export class ThemeService {
       ...tokens,
       themeStyle: tokens.themeStyle ?? null,
       customCss: tokens.customCss ?? null,
-      sections: (published?.sections ?? metadata.sections).filter(section => section.isVisible !== false),
+      sections: (published?.sections ?? metadata.sections).filter(
+        (section) => section.isVisible !== false,
+      ),
     });
   }
 

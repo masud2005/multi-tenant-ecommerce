@@ -42,7 +42,7 @@ export class OrderService {
   ) {}
 
   // Helper to resolve active tenant ID
-  private async resolveTenantId(tenantId?: string): Promise<string> {
+  private resolveTenantId(tenantId?: string): string {
     if (!tenantId) throw new NotFoundException('Store context is required');
     return tenantId;
   }
@@ -116,7 +116,7 @@ export class OrderService {
     guestSession?: string,
   ) {
     // Step 1: Resolve tenant and customer identities
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const resolvedCustomerId = await this.resolveCustomerId(
       userId,
       resolvedTenantId,
@@ -158,8 +158,13 @@ export class OrderService {
       select: { settings: true },
     });
     const settings = asJsonObject(tenantSettings?.settings);
-    if (!resolvedCustomerId && ((asJsonObject(settings.flags).guest ?? settings.guestCheckout) !== true ||
-        !guestSession || !/^[0-9a-f-]{36}$/i.test(guestSession))) {
+    if (
+      !resolvedCustomerId &&
+      ((asJsonObject(settings.flags).guest ?? settings.guestCheckout) !==
+        true ||
+        !guestSession ||
+        !/^[0-9a-f-]{36}$/i.test(guestSession))
+    ) {
       throw new BadRequestException('Please sign in to place an order');
     }
     const payCfg = asJsonObject(settings.payment);
@@ -218,31 +223,75 @@ export class OrderService {
     const createdOrder = await this.prisma.$transaction(async (tx) => {
       // Serialize tenant order numbering and coupon usage checks until commit.
       await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${resolvedTenantId} FOR UPDATE`;
-      const count = await tx.order.count({ where: { tenantId: resolvedTenantId } });
+      const count = await tx.order.count({
+        where: { tenantId: resolvedTenantId },
+      });
       const orderNumber = `OR-${10500 + count}`;
       const variants = await tx.productVariant.findMany({
         where: {
-          id: { in: dto.items.flatMap(item => item.variantId ? [item.variantId] : []) },
-          enabled: true, deletedAt: null,
-          product: { tenantId: resolvedTenantId, deletedAt: null, status: 'PUBLISHED' },
+          id: {
+            in: dto.items.flatMap((item) =>
+              item.variantId ? [item.variantId] : [],
+            ),
+          },
+          enabled: true,
+          deletedAt: null,
+          product: {
+            tenantId: resolvedTenantId,
+            deletedAt: null,
+            status: 'PUBLISHED',
+          },
         },
-        include: { product: { select: { title: true, images: { orderBy: { order: 'asc' }, take: 1 } } } },
+        include: {
+          product: {
+            select: {
+              title: true,
+              images: { orderBy: { order: 'asc' }, take: 1 },
+            },
+          },
+        },
       });
-      const items = dto.items.map(item => {
-        const variant = variants.find(v => v.id === item.variantId && v.productId === item.productId);
-        if (!variant || !Number.isSafeInteger(item.qty) || item.qty < 1 || item.qty > 1000) {
+      const items = dto.items.map((item) => {
+        const variant = variants.find(
+          (v) => v.id === item.variantId && v.productId === item.productId,
+        );
+        if (
+          !variant ||
+          !Number.isSafeInteger(item.qty) ||
+          item.qty < 1 ||
+          item.qty > 1000
+        ) {
           throw new BadRequestException('Invalid item in checkout');
         }
         return {
-          productId: variant.productId, variantId: variant.id, title: variant.product.title,
-          image: variant.product.images[0]?.url, color: variant.color, size: variant.size,
-          sku: variant.sku, price: Number(variant.salePrice ?? variant.price), qty: item.qty,
+          productId: variant.productId,
+          variantId: variant.id,
+          title: variant.product.title,
+          image: variant.product.images[0]?.url,
+          color: variant.color,
+          size: variant.size,
+          sku: variant.sku,
+          price: Number(variant.salePrice ?? variant.price),
+          qty: item.qty,
         };
       });
-      const subtotal = Number(items.reduce((sum, item) => sum + item.price * item.qty, 0).toFixed(2));
-      const coupon = dto.couponCode ? (await this.discounts.applyDiscount({
-        code: dto.couponCode, subtotal, customerEmail: email,
-      }, resolvedCustomerId ?? undefined, resolvedTenantId, tx)).data : undefined;
+      const subtotal = Number(
+        items.reduce((sum, item) => sum + item.price * item.qty, 0).toFixed(2),
+      );
+      const coupon = dto.couponCode
+        ? (
+            await this.discounts.applyDiscount(
+              {
+                code: dto.couponCode,
+                subtotal,
+                customerEmail: email,
+              },
+              resolvedCustomerId ?? undefined,
+              resolvedTenantId,
+              tx,
+            )
+          ).data
+        : undefined;
       const rates = parseStoreShippingSettings(settings.shipping);
       if (!rates) {
         throw new BadRequestException(
@@ -256,7 +305,8 @@ export class OrderService {
       const free =
         (rates.freeDeliveryThreshold ?? 0) > 0 &&
         subtotal >= (rates.freeDeliveryThreshold ?? 0);
-      const inside = dto.shippingAddress.district.trim().toLowerCase() === 'dhaka';
+      const inside =
+        dto.shippingAddress.district.trim().toLowerCase() === 'dhaka';
       const shipping =
         pickup || free || coupon?.isFreeShipping
           ? 0
@@ -266,12 +316,21 @@ export class OrderService {
       const discount = coupon?.discountAmount ?? 0;
       const flags = asJsonObject(settings.flags);
       const rate = Number(flags.vatRate ?? settings.vatRate ?? 0);
-      if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new BadRequestException('Invalid store VAT rate');
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100)
+        throw new BadRequestException('Invalid store VAT rate');
       const included = (flags.vatIncl ?? settings.vatIncluded) === true;
-      const taxable = subtotal - discount + (flags.vatShip === true ? shipping : 0);
-      const tax = Number((taxable * rate / (included ? 100 + rate : 100)).toFixed(2));
-      const total = Number((subtotal - discount + shipping + (included ? 0 : tax)).toFixed(2));
-      if (Number(dto.total.toFixed(2)) !== total) throw new BadRequestException('Checkout total changed. Refresh your cart.');
+      const taxable =
+        subtotal - discount + (flags.vatShip === true ? shipping : 0);
+      const tax = Number(
+        ((taxable * rate) / (included ? 100 + rate : 100)).toFixed(2),
+      );
+      const total = Number(
+        (subtotal - discount + shipping + (included ? 0 : tax)).toFixed(2),
+      );
+      if (Number(dto.total.toFixed(2)) !== total)
+        throw new BadRequestException(
+          'Checkout total changed. Refresh your cart.',
+        );
       // 5.1: Create main order record with linked address, items, and timeline
       const order = await tx.order.create({
         data: {
@@ -364,13 +423,21 @@ export class OrderService {
 
       // 5.2: Decrement inventory stock for each purchased variant if valid in database
       for (const item of items) {
-        const variant = variants.find(v => v.id === item.variantId)!;
+        const variant = variants.find((v) => v.id === item.variantId)!;
         const result = await tx.productVariant.updateMany({
-          where: { id: variant.id, enabled: true, deletedAt: null, reserved: variant.reserved,
-            stock: { gte: item.qty + variant.reserved } },
+          where: {
+            id: variant.id,
+            enabled: true,
+            deletedAt: null,
+            reserved: variant.reserved,
+            stock: { gte: item.qty + variant.reserved },
+          },
           data: { stock: { decrement: item.qty } },
         });
-        if (result.count !== 1) throw new BadRequestException('Item stock changed. Refresh your cart.');
+        if (result.count !== 1)
+          throw new BadRequestException(
+            'Item stock changed. Refresh your cart.',
+          );
       }
 
       // 4.3: Track coupon redemption if discount was applied
@@ -407,8 +474,15 @@ export class OrderService {
 
       if (resolvedCustomerId || guestSession) {
         await tx.cartItem.deleteMany({
-          where: { cart: { tenantId: resolvedTenantId, customerId: resolvedCustomerId, ...(!resolvedCustomerId ? { sessionToken: guestSession } : {}) },
-            savedForLater: false, variantId: { in: items.map(item => item.variantId) } },
+          where: {
+            cart: {
+              tenantId: resolvedTenantId,
+              customerId: resolvedCustomerId,
+              ...(!resolvedCustomerId ? { sessionToken: guestSession } : {}),
+            },
+            savedForLater: false,
+            variantId: { in: items.map((item) => item.variantId) },
+          },
         });
       }
       return order;
@@ -542,7 +616,7 @@ export class OrderService {
 
   // Fetch all orders for a specific customer
   async getCustomerOrders(userId: string, tenantId?: string) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const customerId = await this.resolveCustomerId(userId, resolvedTenantId);
 
     // Look up user email to also match orders placed with customer's email
@@ -593,17 +667,27 @@ export class OrderService {
   }
 
   async track(number: string, phone: string, tenantId: string) {
-    const normalize = (value: string) => value.replace(/[\s()-]/g, '').replace(/^\+?880/, '0');
-    if (!tenantId || typeof number !== 'string' || typeof phone !== 'string' ||
-        number.length > 80 || !/^01\d{9}$/.test(normalize(phone))) {
+    const normalize = (value: string) =>
+      value.replace(/[\s()-]/g, '').replace(/^\+?880/, '0');
+    if (
+      !tenantId ||
+      typeof number !== 'string' ||
+      typeof phone !== 'string' ||
+      number.length > 80 ||
+      !/^01\d{9}$/.test(normalize(phone))
+    ) {
       throw new NotFoundException('Order not found');
     }
     const order = await this.prisma.order.findFirst({
       where: { tenantId, number: number.trim().toUpperCase(), deletedAt: null },
       select: { number: true, status: true, phone: true },
     });
-    if (!order?.phone || normalize(order.phone) !== normalize(phone)) throw new NotFoundException('Order not found');
-    return ResponseHelper.success({ number: order.number, status: order.status.toLowerCase() });
+    if (!order?.phone || normalize(order.phone) !== normalize(phone))
+      throw new NotFoundException('Order not found');
+    return ResponseHelper.success({
+      number: order.number,
+      status: order.status.toLowerCase(),
+    });
   }
 
   // Fetch details of a specific order by its order number
@@ -616,7 +700,7 @@ export class OrderService {
       throw new BadRequestException('Order number is required');
     }
 
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
 
     // Step 1: Find the exact order using order number and tenant ID
     // Step 2: Include items, delivery shipping address, timeline, and payment history
@@ -643,7 +727,12 @@ export class OrderService {
       throw new NotFoundException(`Order #${orderNumber} not found`);
     }
 
-    if (!userId || !order.customerId || order.customerId !== await this.resolveCustomerId(userId, resolvedTenantId)) {
+    if (
+      !userId ||
+      !order.customerId ||
+      order.customerId !==
+        (await this.resolveCustomerId(userId, resolvedTenantId))
+    ) {
       throw new NotFoundException('Order not found');
     }
 
@@ -700,7 +789,7 @@ export class OrderService {
     userId: string,
     tenantId?: string,
   ) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const customerId = await this.resolveCustomerId(userId, resolvedTenantId);
 
     if (!customerId) {

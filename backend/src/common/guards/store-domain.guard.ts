@@ -78,8 +78,14 @@ export class StoreDomainGuard implements CanActivate {
     if (!tenant) throw new NotFoundException('Store domain not found');
 
     const modules = tenant.modules;
-    if (isPublicStoreRoute && (tenant.planState === 'suspended' ||
-        (modules && typeof modules === 'object' && !Array.isArray(modules) && modules.ecommerce === false))) {
+    if (
+      isPublicStoreRoute &&
+      (tenant.planState === 'suspended' ||
+        (modules &&
+          typeof modules === 'object' &&
+          !Array.isArray(modules) &&
+          modules.ecommerce === false))
+    ) {
       throw new NotFoundException('Store unavailable');
     }
     request.storeTenantId = tenant.id;
