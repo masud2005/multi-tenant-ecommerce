@@ -34,6 +34,16 @@ export interface ContactEditorDrawerProps {
   onSaved?: () => void;
 }
 
+const EMPTY_CONTACT: ContactDetailsData = {
+  phone: '',
+  whatsapp: '',
+  email: '',
+  address: '',
+  workingHours: '',
+  supportTeam: '',
+  responseTime: '',
+};
+
 export function ContactEditorDrawer({
   open,
   onClose,
@@ -41,16 +51,8 @@ export function ContactEditorDrawer({
 }: ContactEditorDrawerProps) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-
-  const [form, setForm] = useState<ContactDetailsData>({
-    phone: '09612-826842',
-    whatsapp: '+880 1700-000000',
-    email: 'care@tanti.com.bd',
-    address: 'House 14, Road 27 (old), Dhanmondi, Dhaka 1209',
-    workingHours: 'Sat–Thu, 10 AM – 9 PM',
-    supportTeam: 'Tanti Care team',
-    responseTime: 'Replies within 2 to 4 working hours',
-  });
+  const [loadError, setLoadError] = useState(false);
+  const [form, setForm] = useState<ContactDetailsData>(EMPTY_CONTACT);
 
   // Load existing store contact info on open
   useEffect(() => {
@@ -60,21 +62,27 @@ export function ContactEditorDrawer({
     async function loadContactSettings() {
       try {
         setLoading(true);
+        setLoadError(false);
+        setForm(EMPTY_CONTACT);
         const res = await storeService.getOwnerSettings();
-        if (isMounted && res?.data?.contact) {
-          const c = res.data.contact;
-          setForm((prev) => ({
-            phone: c.phone || prev.phone,
-            whatsapp: c.whatsapp || prev.whatsapp,
-            email: c.email || prev.email,
-            address: c.address || prev.address,
-            workingHours: c.workingHours || prev.workingHours,
-            supportTeam: c.supportTeam || prev.supportTeam,
-            responseTime: c.responseTime || prev.responseTime,
-          }));
+        if (isMounted) {
+          const c = res?.data?.contact;
+          setForm({
+            phone: c?.phone || '',
+            whatsapp: c?.whatsapp || '',
+            email: c?.email || '',
+            address: c?.address || '',
+            workingHours: c?.workingHours || '',
+            supportTeam: c?.supportTeam || '',
+            responseTime: c?.responseTime || '',
+          });
         }
       } catch (err) {
         console.error('Failed to load contact settings:', err);
+        if (isMounted) {
+          setLoadError(true);
+          toast.error('Could not load contact settings');
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -89,18 +97,16 @@ export function ContactEditorDrawer({
   // Reset / Clear form for creating new contact details
   const handleResetForNew = () => {
     setForm({
-      phone: '',
-      whatsapp: '',
-      email: '',
-      address: '',
-      workingHours: '',
-      supportTeam: '',
-      responseTime: '',
+    ...EMPTY_CONTACT,
     });
     toast.info('Fields cleared to create new contact details');
   };
 
   const handleUpdate = async () => {
+    if (loadError) {
+      toast.error('Refresh contact settings before saving');
+      return;
+    }
     try {
       setSaving(true);
       await storeService.updateOwnerSettings({
@@ -155,7 +161,7 @@ export function ContactEditorDrawer({
             </button>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || loading || loadError}
               onClick={handleUpdate}
               className="rounded-md bg-black px-6 py-2 text-sm font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-black dark:hover:bg-neutral-200 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
             >
@@ -166,6 +172,11 @@ export function ContactEditorDrawer({
       }
     >
       <div className="space-y-6 px-6 py-5">
+        {loadError && (
+          <p role="alert" className="rounded-md bg-danger-soft p-3 text-sm text-danger">
+            Contact settings could not be loaded. Close and reopen this editor to try again.
+          </p>
+        )}
         {/* Direct Support Channels Box */}
         <div className="space-y-4 rounded-xl border border-line bg-surface p-5 shadow-2xs">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -180,7 +191,7 @@ export function ContactEditorDrawer({
               <Input
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                placeholder="e.g. 09612-826842"
+                placeholder="Store phone number"
               />
             </div>
 
@@ -191,7 +202,7 @@ export function ContactEditorDrawer({
               <Input
                 value={form.whatsapp}
                 onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
-                placeholder="e.g. +880 1700-000000"
+                placeholder="WhatsApp number"
               />
             </div>
           </div>
@@ -204,7 +215,7 @@ export function ContactEditorDrawer({
               type="email"
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
-              placeholder="care@tanti.com.bd"
+              placeholder="Support email"
             />
           </div>
         </div>
@@ -222,7 +233,7 @@ export function ContactEditorDrawer({
             <Input
               value={form.address}
               onChange={(e) => setForm({ ...form, address: e.target.value })}
-              placeholder="e.g. House 14, Road 27 (old), Dhanmondi, Dhaka 1209"
+              placeholder="Street address, city, postal code"
             />
           </div>
 
@@ -245,7 +256,7 @@ export function ContactEditorDrawer({
               <Input
                 value={form.supportTeam}
                 onChange={(e) => setForm({ ...form, supportTeam: e.target.value })}
-                placeholder="e.g. Tanti Care team"
+                placeholder="Support team name"
               />
             </div>
           </div>

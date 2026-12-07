@@ -29,14 +29,12 @@ import { StartConversationDto } from './dto/start-conversation.dto';
 import { ConversationQueryDto } from './dto/conversation-query.dto';
 import { DeleteChatAttachmentDto } from './dto/delete-attachment.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { OptionalJwtAuthGuard } from '../../common/guards/optional-jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
-import { Roles } from '../../common/decorators/roles.decorator';
+import { TenantRbacGuard } from '../../common/guards/tenant-rbac.guard';
+import { RbacPermission } from '../../common/decorators/rbac.decorator';
 import {
   CurrentUser,
   type AuthUser,
 } from '../../common/decorators/current-user.decorator';
-import { UserRole } from '../../../prisma/generated/client';
 
 @ApiTags('Live Chat & Messages')
 @Controller()
@@ -51,7 +49,7 @@ export class ChatController {
    */
   @Post('customer/chat/init')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary: 'Initialize or resume customer live chat conversation',
   })
@@ -60,25 +58,28 @@ export class ChatController {
     @CurrentUser() user?: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    return this.chatService.initConversation(dto, user, tenantHeader);
+    return this.chatService.initConversation(dto, user, user?.tenantId);
   }
 
   /**
    * 🛍️ 2. Customer: Get decrypted message history for storefront chat widget
    */
   @Get('customer/chat/conversations/:id/messages')
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Get decrypted message history for customer storefront widget',
   })
   async getCustomerChatHistory(
+    @CurrentUser() user: AuthUser,
     @Param('id') conversationId: string,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     return this.chatService.getChatHistory(
       conversationId,
       'CUSTOMER',
-      tenantHeader,
+      user.tenantId,
+      user.id,
     );
   }
 
@@ -87,7 +88,7 @@ export class ChatController {
    */
   @Post('customer/chat/conversations/:id/messages')
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Send message from Customer storefront widget' })
   async sendCustomerMessage(
     @Param('id') conversationId: string,
@@ -100,7 +101,7 @@ export class ChatController {
       conversationId,
       dto,
       { id: user?.id, name: customerName, role: 'CUSTOMER' },
-      tenantHeader,
+      user?.tenantId,
     );
     this.chatGateway.broadcastMessage(conversationId, result.data);
     return result;
@@ -111,7 +112,7 @@ export class ChatController {
    */
   @Post('customer/chat/upload')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   @UseInterceptors(FileInterceptor('file'))
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -129,7 +130,7 @@ export class ChatController {
   ) {
     return this.chatService.uploadAttachment(
       file,
-      tenantHeader || user?.tenantId,
+      user?.tenantId, user?.id,
     );
   }
 
@@ -138,12 +139,13 @@ export class ChatController {
    */
   @Delete('customer/chat/upload')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Delete a pending chat attachment from storage' })
-  async deleteCustomerChatFile(@Body() dto: DeleteChatAttachmentDto) {
+  async deleteCustomerChatFile(@Body() dto: DeleteChatAttachmentDto, @CurrentUser() user: AuthUser) {
     return this.chatService.deleteAttachment(
       dto.publicIdOrUrl,
       dto.resourceType,
+      user.tenantId, user.id,
     );
   }
 
@@ -151,16 +153,19 @@ export class ChatController {
    * 🛍️ 4. Customer: Mark conversation messages as read
    */
   @Patch('customer/chat/conversations/:id/read')
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Mark customer conversation as read' })
   async markCustomerRead(
+    @CurrentUser() user: AuthUser,
     @Param('id') conversationId: string,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
     return this.chatService.markAsRead(
       conversationId,
       'CUSTOMER',
-      tenantHeader,
+      user.tenantId,
+      user.id,
     );
   }
 
@@ -170,8 +175,8 @@ export class ChatController {
   @Get('owner/chat/conversations')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('customers', 'view')
   @ApiOperation({
     summary: 'Get owner conversations list with decrypted last messages',
   })
@@ -180,7 +185,7 @@ export class ChatController {
     @CurrentUser() user: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    const tenantId = user?.tenantId || tenantHeader;
+    const tenantId = user.tenantId;
     return this.chatService.getOwnerConversations(query, tenantId);
   }
 
@@ -190,8 +195,8 @@ export class ChatController {
   @Get('owner/chat/conversations/:id/messages')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('customers', 'view')
   @ApiOperation({
     summary: 'Get decrypted message history for a conversation (Owner/Staff)',
   })
@@ -200,7 +205,7 @@ export class ChatController {
     @CurrentUser() user: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    const tenantId = user?.tenantId || tenantHeader;
+    const tenantId = user.tenantId;
     return this.chatService.getChatHistory(conversationId, 'OWNER', tenantId);
   }
 
@@ -210,8 +215,8 @@ export class ChatController {
   @Post('owner/chat/conversations/:id/messages')
   @HttpCode(HttpStatus.CREATED)
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('customers', 'update')
   @ApiOperation({ summary: 'Send reply message from Store Owner or Staff' })
   async sendOwnerMessage(
     @Param('id') conversationId: string,
@@ -219,7 +224,7 @@ export class ChatController {
     @CurrentUser() user: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    const tenantId = user?.tenantId || tenantHeader;
+    const tenantId = user.tenantId;
     const senderRole = user?.isOwner ? 'OWNER' : 'STAFF';
     const senderName =
       user?.name || (user?.isOwner ? 'Store Owner' : 'Store Staff');
@@ -239,15 +244,15 @@ export class ChatController {
   @Patch('owner/chat/conversations/:id/read')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('customers', 'update')
   @ApiOperation({ summary: 'Mark conversation as read by owner' })
   async markOwnerRead(
     @Param('id') conversationId: string,
     @CurrentUser() user: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    const tenantId = user?.tenantId || tenantHeader;
+    const tenantId = user.tenantId;
     return this.chatService.markAsRead(conversationId, 'OWNER', tenantId);
   }
 
@@ -257,8 +262,8 @@ export class ChatController {
   @Post('owner/chat/upload')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('customers', 'update')
   @UseInterceptors(FileInterceptor('file'))
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -278,7 +283,7 @@ export class ChatController {
   ) {
     return this.chatService.uploadAttachment(
       file,
-      user?.tenantId || tenantHeader,
+      user?.tenantId, user?.id,
     );
   }
 
@@ -288,13 +293,14 @@ export class ChatController {
   @Delete('owner/chat/upload')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('customers', 'update')
   @ApiOperation({ summary: 'Delete a pending chat attachment from storage' })
-  async deleteOwnerChatFile(@Body() dto: DeleteChatAttachmentDto) {
+  async deleteOwnerChatFile(@Body() dto: DeleteChatAttachmentDto, @CurrentUser() user: AuthUser) {
     return this.chatService.deleteAttachment(
       dto.publicIdOrUrl,
       dto.resourceType,
+      user.tenantId, user.id,
     );
   }
 
@@ -304,8 +310,8 @@ export class ChatController {
   @Patch('owner/chat/conversations/:id/status')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(UserRole.OWNER, UserRole.STAFF)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('customers', 'update')
   @ApiOperation({ summary: 'Update conversation status' })
   async updateOwnerConversationStatus(
     @Param('id') conversationId: string,
@@ -313,7 +319,7 @@ export class ChatController {
     @CurrentUser() user: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
   ) {
-    const tenantId = user?.tenantId || tenantHeader;
+    const tenantId = user.tenantId;
     return this.chatService.updateStatus(conversationId, status, tenantId);
   }
 }

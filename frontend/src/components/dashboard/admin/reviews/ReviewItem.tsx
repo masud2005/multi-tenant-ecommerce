@@ -57,7 +57,8 @@ export function ReviewItem({ review, onUpdateStatus, onPostReply }: ReviewItemPr
         )}
 
         <span className="ml-auto text-xs text-ink-muted">
-          {formatDate(review.date || review.createdAt || new Date().toISOString())}
+          {(review.date || review.createdAt) &&
+            formatDate(review.date || review.createdAt || '')}
         </span>
       </div>
 

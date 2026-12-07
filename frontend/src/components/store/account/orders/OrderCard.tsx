@@ -45,14 +45,14 @@ export function OrderCard({ order, onReorder }: OrderCardProps) {
       {/* Body: Item preview thumbnails, summary description, and actions */}
       <div className="flex flex-wrap items-center gap-4 px-5 py-4">
         <div className="flex gap-2 overflow-x-auto">
-          {order.items.map((item) => (
+          {order.items.map((item) => item.image ? (
             <img
               key={item.variantId || item.productId}
-              src={item.image || '/placeholder.png'}
+              src={item.image}
               alt={item.title}
               className="h-20 w-[60px] rounded border border-line object-cover"
             />
-          ))}
+          ) : null)}
         </div>
 
         <p className="min-w-0 flex-1 text-sm text-ink line-clamp-2">

@@ -22,21 +22,11 @@ export function setAuthSession(session: {
     setCookie('refresh_token', refreshToken, 30);
   }
 
-  // Remove any legacy cookies and localStorage entries
+  // Remove any legacy cookies
   deleteCookie('auth_token');
   deleteCookie('auth_role');
   deleteCookie('auth_user');
 
-  try {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('auth_role');
-    localStorage.removeItem('auth_user');
-    localStorage.removeItem('user');
-  } catch {}
 }
 
 // Clear all authentication cookies
@@ -49,16 +39,6 @@ export function clearAuthSession() {
   deleteCookie('auth_role');
   deleteCookie('auth_user');
 
-  try {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('auth_role');
-    localStorage.removeItem('auth_user');
-    localStorage.removeItem('user');
-  } catch {}
 }
 
 // Read access token from cookie

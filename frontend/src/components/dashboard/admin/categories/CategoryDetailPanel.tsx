@@ -30,7 +30,7 @@ import { Textarea } from '@/components/ui/Textarea';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/Badge';
 import { formatBDT } from '@/utils/format';
-import { images } from '@/data/images';
+import { ImageUploadField } from '@/components/ui/ImageUploadField';
 import { cn } from '@/utils/cn';
 import type { CategoryItemData } from '@/types/commerce';
 import type { Product } from '@/types/product';
@@ -46,18 +46,6 @@ interface CategoryDetailPanelProps {
   getProductCount?: (categoryKey: string, subcategory?: string) => number;
   onRefresh?: () => void;
 }
-
-const sampleImages = [
-  { label: 'Kurta', src: images.kurta },
-  { label: 'Panjabi', src: images.panjabi },
-  { label: 'Saree', src: images.saree },
-  { label: 'Sneakers', src: images.sneakers },
-  { label: 'Bag', src: images.bag },
-  { label: 'Kids', src: images.kids },
-  { label: 'Co-ord', src: images.coord },
-  { label: 'Sandals', src: images.sandals },
-  { label: 'Tunic', src: images.tunic },
-];
 
 export function CategoryDetailPanel({
   category,
@@ -81,7 +69,7 @@ export function CategoryDetailPanel({
   // Local form state for category
   const [name, setName] = useState(category.name);
   const [blurb, setBlurb] = useState(category.blurb || '');
-  const [imageUrl, setImageUrl] = useState(category.image || images.kurta);
+  const [imageUrl, setImageUrl] = useState(category.image || '');
   const [parentKey, setParentKey] = useState<string>(category.parentKey || 'none');
   const [status, setStatus] = useState<'published' | 'draft' | 'hidden'>(
     category.status || 'published'
@@ -110,7 +98,7 @@ export function CategoryDetailPanel({
   useEffect(() => {
     setName(category.name);
     setBlurb(category.blurb || '');
-    setImageUrl(category.image || images.kurta);
+    setImageUrl(category.image || '');
     setParentKey(category.parentKey || 'none');
     setStatus(category.status || 'published');
     setIsEditingCategory(false);
@@ -164,7 +152,7 @@ export function CategoryDetailPanel({
   const handleCancelEdit = () => {
     setName(category.name);
     setBlurb(category.blurb || '');
-    setImageUrl(category.image || images.kurta);
+    setImageUrl(category.image || '');
     setParentKey(category.parentKey || 'none');
     setStatus(category.status || 'published');
     setShowImagePicker(false);
@@ -472,11 +460,16 @@ export function CategoryDetailPanel({
                     <tr key={p.id} className="hover:bg-subtle/30 transition-colors">
                       <td className="py-3 px-5">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={p.images?.[0] || images.kurta}
-                            alt=""
-                            className="h-10 w-10 rounded object-cover border border-line bg-subtle shrink-0"
-                          />
+                          {p.images?.[0] ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={p.images[0]}
+                              alt=""
+                              className="h-10 w-10 rounded object-cover border border-line bg-subtle shrink-0"
+                            />
+                          ) : (
+                            <span className="h-10 w-10 rounded border border-line bg-subtle shrink-0" />
+                          )}
                           <div>
                             <Link
                               href={`/admin/products/${p.id}`}
@@ -485,7 +478,7 @@ export function CategoryDetailPanel({
                               {p.title}
                             </Link>
                             <span className="text-xs text-ink-muted">
-                              {p.brand || 'Tanti Studio'}
+                              {p.brand || '—'}
                             </span>
                           </div>
                         </div>
@@ -626,12 +619,21 @@ export function CategoryDetailPanel({
             {/* Media column */}
             <div className="space-y-2">
               <div className="relative aspect-[3/4] w-full max-w-[160px] mx-auto sm:mx-0 overflow-hidden rounded-[6px] border border-line bg-subtle shadow-2xs">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={imageUrl}
-                  alt={category.name}
-                  className="h-full w-full object-cover"
-                />
+                {imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={imageUrl}
+                    alt={category.name}
+                    className="h-full w-full object-cover"
+                    onError={(e) => {
+                      e.currentTarget.hidden = true;
+                    }}
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-ink-muted">
+                    <ImageIcon className="h-6 w-6" aria-hidden />
+                  </div>
+                )}
                 {isEditingCategory && (
                   <button
                     type="button"
@@ -745,50 +747,20 @@ export function CategoryDetailPanel({
           {/* Expandable Image picker when editing */}
           {isEditingCategory && showImagePicker && (
             <div className="rounded-xl border border-line bg-canvas p-4 space-y-3 animate-in fade-in-50 duration-150">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-ink">
-                  Select a theme photo or paste image URL:
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowImagePicker(false)}
-                  className="text-xs text-ink-muted hover:text-ink cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-              <div className="grid grid-cols-3 sm:grid-cols-6 md:grid-cols-9 gap-2">
-                {sampleImages.map((s) => (
-                  <button
-                    key={s.label}
-                    type="button"
-                    onClick={() => {
-                      setImageUrl(s.src);
-                    }}
-                    className={cn(
-                      'relative aspect-[3/4] overflow-hidden rounded-lg border transition-all cursor-pointer',
-                      imageUrl === s.src
-                        ? 'border-clay ring-2 ring-clay'
-                        : 'border-line hover:border-ink/60'
-                    )}
-                    title={s.label}
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={s.src}
-                      alt={s.label}
-                      className="h-full w-full object-cover"
-                    />
-                  </button>
-                ))}
-              </div>
-              <Input
-                label="Custom Image URL"
+              <ImageUploadField
+                label="Upload category image"
                 value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="https://..."
-                className="text-xs"
+                onChange={setImageUrl}
+                showAlt={false}
+                aspectClassName="aspect-[3/1]"
               />
+              <button
+                type="button"
+                onClick={() => setShowImagePicker(false)}
+                className="text-xs text-ink-muted hover:text-ink cursor-pointer"
+              >
+                Close
+              </button>
             </div>
           )}
         </div>
@@ -1053,11 +1025,16 @@ export function CategoryDetailPanel({
                     <tr key={p.id} className="hover:bg-subtle/30 transition-colors">
                       <td className="py-3 px-5">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={p.images?.[0] || images.kurta}
-                            alt=""
-                            className="h-10 w-10 rounded object-cover border border-line bg-subtle shrink-0"
-                          />
+                          {p.images?.[0] ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={p.images[0]}
+                              alt=""
+                              className="h-10 w-10 rounded object-cover border border-line bg-subtle shrink-0"
+                            />
+                          ) : (
+                            <span className="h-10 w-10 rounded border border-line bg-subtle shrink-0" />
+                          )}
                           <div>
                             <Link
                               href={`/admin/products/${p.id}`}
@@ -1066,7 +1043,7 @@ export function CategoryDetailPanel({
                               {p.title}
                             </Link>
                             <span className="text-xs text-ink-muted">
-                              {p.brand || 'Tanti Studio'}
+                              {p.brand || '—'}
                             </span>
                           </div>
                         </div>

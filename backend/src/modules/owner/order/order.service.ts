@@ -543,6 +543,7 @@ export class OrderService {
         : dto.paymentStatus
           ? `Payment status marked as ${dto.paymentStatus.toLowerCase()}`
           : 'Order updated';
+      const courier = dto.courier || existingOrder.courier;
 
       await tx.orderTimeline.create({
         data: {
@@ -552,7 +553,7 @@ export class OrderService {
           note:
             dto.note ||
             (dto.trackingNumber
-              ? `Courier: ${dto.courier || existingOrder.courier || 'Standard'}, Tracking: ${dto.trackingNumber}`
+              ? `${courier ? `Courier: ${courier}, ` : ''}Tracking: ${dto.trackingNumber}`
               : undefined),
         },
       });

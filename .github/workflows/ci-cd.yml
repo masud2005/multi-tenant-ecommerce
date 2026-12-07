@@ -350,7 +350,8 @@ jobs:
             echo "Applying Prisma migrations to production database..."
             npx prisma migrate deploy
           else
-            echo "::warning ::No DATABASE_URL found in secrets or .vercel/.env.production.local. Skipping database migration."
+            echo "::error::Production DATABASE_URL is required for migrations."
+            exit 1
           fi
       - name: Build project artifacts
         run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}

@@ -1,8 +1,19 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Min,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class UpdateCartItemDto {
+  @IsOptional()
+  @IsUUID()
+  variantId?: string;
+
   @ApiPropertyOptional({
     description: 'Updated item quantity (0 or more, 0 removes item)',
     example: 2,

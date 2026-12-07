@@ -15,7 +15,8 @@ export const orderStatusMeta: Record<OrderStatus, { label: string; tone: Tone }>
   returned: { label: 'Returned', tone: 'neutral' },
   refunded: { label: 'Refunded', tone: 'neutral' },
   partially_refunded: { label: 'Partially refunded', tone: 'warning' },
-  failed: { label: 'Failed', tone: 'danger' }
+  failed: { label: 'Failed', tone: 'danger' },
+  unknown: { label: 'Status unavailable', tone: 'neutral' },
 };
 
 export const paymentStatusMeta: Record<PaymentStatus, { label: string; tone: Tone }> = {
@@ -26,13 +27,15 @@ export const paymentStatusMeta: Record<PaymentStatus, { label: string; tone: Ton
   cancelled: { label: 'Cancelled', tone: 'neutral' },
   partially_paid: { label: 'Partially paid', tone: 'warning' },
   refunded: { label: 'Refunded', tone: 'neutral' },
-  partially_refunded: { label: 'Partially refunded', tone: 'warning' }
+  partially_refunded: { label: 'Partially refunded', tone: 'warning' },
+  unknown: { label: 'Payment status unavailable', tone: 'neutral' },
 };
 
 export const fulfillmentMeta: Record<FulfillmentStatus, { label: string; tone: Tone }> = {
   unfulfilled: { label: 'Unfulfilled', tone: 'warning' },
   partial: { label: 'Partially fulfilled', tone: 'info' },
-  fulfilled: { label: 'Fulfilled', tone: 'success' }
+  fulfilled: { label: 'Fulfilled', tone: 'success' },
+  unknown: { label: 'Fulfillment status unavailable', tone: 'neutral' },
 };
 
 export const returnStatusMeta: Record<ReturnStatus, { label: string; tone: Tone }> = {
@@ -50,7 +53,8 @@ export const paymentMethodLabel: Record<PaymentMethod, string> = {
   nagad: 'Nagad',
   sslcommerz: 'SSLCommerz',
   stripe: 'Stripe',
-  cod: 'Cash on delivery'
+  cod: 'Cash on delivery',
+  unknown: 'Payment method unavailable',
 };
 
 export const fulfillmentSteps: { status: OrderStatus; label: string }[] = [

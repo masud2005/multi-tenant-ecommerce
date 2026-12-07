@@ -197,9 +197,7 @@ export function ReviewDetailDrawer({
     }
   };
 
-  const productImg =
-    review.product?.images?.[0] ||
-    'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=300';
+  const productImg = review.product?.images?.[0];
 
   return (
     <>
@@ -395,16 +393,26 @@ export function ReviewDetailDrawer({
             <>
               {/* Product Info Card */}
               <div className="rounded-xl border border-line bg-surface p-4 flex items-center gap-3 shadow-xs">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={productImg}
-                  alt={review.product?.title || review.productTitle || 'Product'}
-                  className="h-16 w-14 rounded-lg object-cover border border-line shrink-0"
-                />
+                {productImg ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={productImg}
+                    alt={
+                      review.product?.title ||
+                      review.productTitle ||
+                      'Product title unavailable'
+                    }
+                    className="h-16 w-14 rounded-lg object-cover border border-line shrink-0"
+                  />
+                ) : (
+                  <span className="h-16 w-14 rounded-lg border border-line bg-subtle shrink-0" />
+                )}
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-ink-muted">Product</p>
                   <h4 className="text-sm font-semibold text-ink truncate">
-                    {review.product?.title || review.productTitle || 'Product Item'}
+                    {review.product?.title ||
+                      review.productTitle ||
+                      'Product title unavailable'}
                   </h4>
                   {review.product?.price && (
                     <p className="text-xs font-medium text-ink-soft">
@@ -435,7 +443,8 @@ export function ReviewDetailDrawer({
                     <div>
                       <h5 className="text-sm font-semibold text-ink">{review.author}</h5>
                       <p className="text-xs text-ink-muted">
-                        {formatDate(review.date || review.createdAt || new Date().toISOString())}
+                        {(review.date || review.createdAt) &&
+                          formatDate(review.date || review.createdAt || '')}
                       </p>
                     </div>
                   </div>

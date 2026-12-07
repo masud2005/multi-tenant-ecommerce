@@ -11,18 +11,19 @@ export type { CollectionResponseData, CreateCollectionPayload, UpdateCollectionP
 
 export const collectionService = {
   // Get all collections
-  async getCollections(): Promise<ApiResponse<CollectionResponseData[]>> {
+  async getCollections(storefront = false): Promise<ApiResponse<CollectionResponseData[]>> {
     return await apiClient.get<ApiResponse<CollectionResponseData[]>>(
-      '/owner/collections',
+      storefront ? '/customer/catalog/collections' : '/owner/collections',
     );
   },
 
   // Get single collection details
   async getCollectionBySlugOrId(
     idOrSlug: string,
+    storefront = false,
   ): Promise<ApiResponse<CollectionResponseData>> {
     return await apiClient.get<ApiResponse<CollectionResponseData>>(
-      `/owner/collections/${idOrSlug}`,
+      `${storefront ? '/customer/catalog/collections' : '/owner/collections'}/${encodeURIComponent(idOrSlug)}`,
     );
   },
 

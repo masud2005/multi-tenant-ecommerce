@@ -25,7 +25,6 @@ import { Select } from '@/components/ui/Select';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
 import { cn } from '@/lib/utils';
-import { images } from '@/data/images';
 import { collectionService } from '@/services/collection-service';
 import type { Product } from '@/types/product';
 import type { CollectionItem, CollectionType, CollectionRule } from '@/types/collection';
@@ -188,9 +187,6 @@ function CollectionForm({
         imgs.push(p.images[0]);
       }
     });
-    if (imgs.length === 0) {
-      return [images.hero, images.saree, images.coord, images.bag];
-    }
     return imgs.slice(0, 8);
   }, [type, ruleMatches, products, selectedProductSlugs]);
 
@@ -274,13 +270,12 @@ function CollectionForm({
       finalImage = urlImage.trim();
     } else if (imageMode === 'products' && productSelectedImage) {
       finalImage = productSelectedImage;
-    } else {
-      // Fallback only if the active mode was left completely empty
+    } else if (imageMode === 'products') {
       finalImage =
         (type === 'rule'
           ? ruleMatches[0]?.images?.[0]
           : products.find((p) => selectedProductSlugs.includes(p.slug))?.images?.[0]) ||
-        images.hero;
+        '';
     }
 
     const finalDescription =
@@ -461,11 +456,14 @@ function CollectionForm({
                     title={`${p.title} (৳${p.salePrice ?? p.price})`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={p.images?.[0] || images.hero}
-                      alt={p.title}
-                      className="h-full w-full object-cover transition-transform group-hover:scale-110"
-                    />
+                    {p.images?.[0] ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={p.images[0]}
+                        alt={p.title}
+                        className="h-full w-full object-cover transition-transform group-hover:scale-110"
+                      />
+                    ) : null}
                   </div>
                 ))}
                 {ruleMatches.length > 10 && (
@@ -564,11 +562,14 @@ function CollectionForm({
 
                     <div className="h-10 w-9 shrink-0 overflow-hidden rounded bg-subtle">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={p.images?.[0] || images.hero}
-                        alt={p.title}
-                        className="h-full w-full object-cover"
-                      />
+                      {p.images?.[0] ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={p.images[0]}
+                          alt={p.title}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : null}
                     </div>
 
                     <div className="min-w-0 flex-1">
@@ -749,13 +750,16 @@ function CollectionForm({
             <div className="flex flex-col sm:flex-row gap-4 items-start">
               <div className="relative aspect-[16/9] w-full sm:w-44 shrink-0 overflow-hidden rounded-lg border border-line bg-subtle">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={urlImage.trim() || images.hero}
-                  alt="URL Preview"
-                  className="h-full w-full object-cover"
-                />
+                {urlImage.trim() ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={urlImage.trim()}
+                    alt="URL Preview"
+                    className="h-full w-full object-cover"
+                  />
+                ) : null}
                 <span className="absolute bottom-1 right-1 rounded bg-ink/75 px-1.5 py-0.5 text-xs font-medium text-white">
-                  {urlImage.trim() ? 'Active URL' : 'Default'}
+                  {urlImage.trim() ? 'Active URL' : 'No image selected'}
                 </span>
               </div>
 
@@ -781,11 +785,14 @@ function CollectionForm({
             <div className="flex flex-col sm:flex-row gap-4 items-start">
               <div className="relative aspect-[16/9] w-full sm:w-44 shrink-0 overflow-hidden rounded-lg border border-line bg-subtle">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={productSelectedImage || suggestedImages[0] || images.hero}
-                  alt="Product Selected"
-                  className="h-full w-full object-cover"
-                />
+                {productSelectedImage || suggestedImages[0] ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={productSelectedImage || suggestedImages[0]}
+                    alt="Product Selected"
+                    className="h-full w-full object-cover"
+                  />
+                ) : null}
                 <span className="absolute bottom-1 right-1 rounded bg-clay px-1.5 py-0.5 text-xs font-medium text-white">
                   From Product
                 </span>

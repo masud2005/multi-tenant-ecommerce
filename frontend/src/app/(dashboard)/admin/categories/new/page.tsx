@@ -7,19 +7,16 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
-  Upload,
   Plus,
   X,
   Globe,
   Layers,
   Image as ImageIcon,
-  Check,
 } from 'lucide-react';
 import { useStore } from '@/contexts/StoreContext';
 import { useTenant } from '@/contexts/TenantContext';
 import { productService } from '@/services/product-service';
 import { categoryService } from '@/services/category-service';
-import { images } from '@/data/images';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { Panel } from '@/components/dashboard/shared/Panel';
 import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
@@ -30,20 +27,8 @@ import { Select } from '@/components/ui/Select';
 import { Switch } from '@/components/ui/Switch';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/Badge';
-import { cn } from '@/utils/cn';
+import { ImageUploadField } from '@/components/ui/ImageUploadField';
 import type { CategoryItemData } from '@/types/commerce';
-
-const sampleImages = [
-  { label: 'Kurta', src: images.kurta },
-  { label: 'Panjabi', src: images.panjabi },
-  { label: 'Saree', src: images.saree },
-  { label: 'Sneakers', src: images.sneakers },
-  { label: 'Bag', src: images.bag },
-  { label: 'Kids', src: images.kids },
-  { label: 'Co-ord', src: images.coord },
-  { label: 'Sandals', src: images.sandals },
-  { label: 'Tunic', src: images.tunic },
-];
 
 function slugify(text: string) {
   return text
@@ -63,8 +48,7 @@ export default function AdminNewCategoryPage() {
   const [slug, setSlug] = useState('');
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
   const [description, setDescription] = useState('');
-  const [image, setImage] = useState(images.kurta);
-  const [customImageUrl, setCustomImageUrl] = useState('');
+  const [image, setImage] = useState('');
   const [parentKey, setParentKey] = useState('none');
   const [status, setStatus] = useState<'published' | 'draft' | 'hidden'>('published');
   const [showInNav, setShowInNav] = useState(true);
@@ -122,7 +106,7 @@ export default function AdminNewCategoryPage() {
       key: finalSlug,
       name: name.trim(),
       blurb: description.trim() || `${name.trim()} collection`,
-      image: customImageUrl.trim() || image,
+      image,
       subcategories: subcategories,
       parentKey: parentKey === 'none' ? undefined : parentKey,
       seoTitle: seoTitle.trim() || (name.trim() ? `${name.trim()} | ${storeName}` : storeName),
@@ -133,15 +117,11 @@ export default function AdminNewCategoryPage() {
     };
 
     try {
-      // 1. Add to store context for instant UI update
-      addCategory(newCategory);
-
-      // 2. Call backend API to create category in database
       await categoryService.createCategory({
         name: name.trim(),
         slug: finalSlug || undefined,
         description: description.trim() || undefined,
-        image: customImageUrl.trim() || image || undefined,
+        image: image || undefined,
         seoTitle: seoTitle.trim() || undefined,
         seoDescription: seoDescription.trim() || undefined,
         status: status,
@@ -150,6 +130,7 @@ export default function AdminNewCategoryPage() {
         parentId: parentKey !== 'none' ? parentKey : undefined,
       });
 
+      addCategory(newCategory);
       toast.success(`Category "${newCategory.name}" created successfully`);
       router.push('/admin/categories');
     } catch (error: unknown) {
@@ -237,62 +218,14 @@ export default function AdminNewCategoryPage() {
               description="Featured image shown on storefront category grid and menu headers."
             >
               <div className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
-                  <div className="relative aspect-[3/4] w-full overflow-hidden rounded-md border border-line bg-subtle">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={customImageUrl.trim() || image}
-                      alt="Category Preview"
-                      className="h-full w-full object-cover transition-all"
-                    />
-                  </div>
-                  <div className="flex flex-col justify-between space-y-3">
-                    <div>
-                      <p className="text-xs font-medium text-ink mb-2">
-                        Select a curated theme photo:
-                      </p>
-                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                        {sampleImages.map((s) => (
-                          <button
-                            key={s.label}
-                            type="button"
-                            onClick={() => {
-                              setImage(s.src);
-                              setCustomImageUrl('');
-                            }}
-                            className={cn(
-                              'relative aspect-[3/4] overflow-hidden rounded border transition-all cursor-pointer group',
-                              image === s.src && !customImageUrl
-                                ? 'border-ink ring-2 ring-ink'
-                                : 'border-line hover:border-ink/60'
-                            )}
-                            title={s.label}
-                          >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={s.src}
-                              alt={s.label}
-                              className="h-full w-full object-cover"
-                            />
-                            {image === s.src && !customImageUrl && (
-                              <div className="absolute inset-0 bg-ink/20 flex items-center justify-center">
-                                <Check className="h-4 w-4 text-white drop-shadow" />
-                              </div>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <Input
-                        label="Or paste an image URL"
-                        placeholder="https://images.unsplash.com/..."
-                        value={customImageUrl}
-                        onChange={(e) => setCustomImageUrl(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </div>
+                <ImageUploadField
+                  label="Upload category image"
+                  hint="PNG, JPG, WebP or AVIF · max 5MB"
+                  value={image}
+                  onChange={setImage}
+                  showAlt={false}
+                  aspectClassName="aspect-[3/1]"
+                />
               </div>
             </Panel>
 
@@ -458,12 +391,19 @@ export default function AdminNewCategoryPage() {
             <Panel title="Live preview">
               <div className="overflow-hidden rounded-md border border-line bg-surface">
                 <div className="relative aspect-[16/9] w-full bg-subtle">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={customImageUrl.trim() || image}
-                    alt=""
-                    className="h-full w-full object-cover"
-                  />
+                  {image ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={image}
+                      alt=""
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full flex-col items-center justify-center gap-2 text-ink-muted">
+                      <ImageIcon className="h-6 w-6" aria-hidden />
+                      <span className="text-xs">Upload an image to preview</span>
+                    </div>
+                  )}
                   <div className="absolute top-2 right-2">
                     <Badge
                       tone={

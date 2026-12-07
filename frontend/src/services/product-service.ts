@@ -62,14 +62,15 @@ export function mapBackendProductToFrontend(item: BackendProduct): Product {
     item.images && item.images.length > 0
       ? item.images
           .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-          .map((img) => img.url || '')
+          .map((img) => img.url)
+          .filter((url): url is string => Boolean(url?.trim()))
       : [];
 
   const variants = (item.variants || []).map((v) => ({
     id: v.id || '',
     sku: v.sku || '',
-    color: v.color || 'Standard',
-    size: v.size || 'Free Size',
+    color: v.color || '',
+    size: v.size || '',
     price: Number(v.price),
     salePrice: v.salePrice !== null && v.salePrice !== undefined ? Number(v.salePrice) : undefined,
     stock: Number(v.stock || 0),
@@ -81,7 +82,7 @@ export function mapBackendProductToFrontend(item: BackendProduct): Product {
   const colorsMap = new Map<string, string>();
   const sizesSet = new Set<string>();
   (item.variants || []).forEach((v) => {
-    if (v.color) colorsMap.set(v.color, v.colorHex || '#000000');
+    if (v.color && v.colorHex) colorsMap.set(v.color, v.colorHex);
     if (v.size) sizesSet.add(v.size);
   });
   const colors = Array.from(colorsMap.entries()).map(([name, hex]) => ({
@@ -115,29 +116,24 @@ export function mapBackendProductToFrontend(item: BackendProduct): Product {
     id: item.id,
     slug: item.slug || '',
     title: item.title || '',
-    brand: item.brand?.name || 'Tanti Studio',
-    category: item.category?.slug || item.categoryId || 'women',
+    brand: item.brand?.name || '',
+    category: item.category?.slug || item.categoryId || '',
     subcategory: item.subcategory?.name || item.subcategory?.slug || '',
     collections,
     tags: item.tags || [],
-    images:
-      images.length > 0
-        ? images
-        : [
-            'https://raw.githubusercontent.com/masud2005/fashion-shop/HEAD/public/f00f02c2-3aa1-48e5-9485-304d964dcbb5.jpg',
-          ],
+    images,
     price: Number(item.price),
     salePrice: item.salePrice !== null && item.salePrice !== undefined ? Number(item.salePrice) : undefined,
     cost: Number(item.cost || 0),
     rating: Number(item.rating || 0),
     reviewCount: Number(item.reviewCount || 0),
     sold: Number(item.sold || 0),
-    createdAt: item.createdAt || new Date().toISOString(),
+    createdAt: item.createdAt || '',
     status,
     shortDescription: item.shortDescription || '',
     description: item.description || '',
-    colors: colors.length > 0 ? colors : [{ name: 'Standard', hex: '#000000' }],
-    sizes: sizes.length > 0 ? sizes : ['Free Size'],
+    colors,
+    sizes,
     variants,
     specs,
     isNew: Boolean(item.isNew),
@@ -171,58 +167,67 @@ export const productService = {
     collection?: string;
     status?: ProductStatus | 'all';
     search?: string;
-  }): Promise<Product[]> {
-    try {
-      const searchParams = new URLSearchParams();
-      if (params?.category && params.category !== 'all') {
-        searchParams.append('category', params.category);
-      }
-      if (params?.subcategory && params.subcategory !== 'all') {
-        searchParams.append('subcategory', params.subcategory);
-      }
-      if (params?.brand && params.brand !== 'all') {
-        searchParams.append('brand', params.brand);
-      }
-      if (params?.collection && params.collection !== 'all') {
-        searchParams.append('collection', params.collection);
-      }
-      if (params?.status && params.status !== 'all') {
-        searchParams.append('status', params.status.toUpperCase());
-      }
-      if (params?.search) {
-        searchParams.append('search', params.search);
-      }
-
-      const queryString = searchParams.toString();
-      const endpoint = queryString ? `/owner/products?${queryString}` : '/owner/products';
-      const res = await apiClient.get<ApiResponse<BackendProduct[]> | BackendProduct[]>(endpoint);
-      const rawList = Array.isArray(res) ? res : res?.data;
-
-      if (Array.isArray(rawList)) {
-        return rawList.map((item) => mapBackendProductToFrontend(item));
-      }
-      return [];
-    } catch (err) {
-      console.error('Backend products fetch failed:', err);
-      return [];
+  }, storefront = false): Promise<Product[]> {
+    const searchParams = new URLSearchParams();
+    if (params?.category && params.category !== 'all') {
+      searchParams.append('category', params.category);
     }
+    if (params?.subcategory && params.subcategory !== 'all') {
+      searchParams.append('subcategory', params.subcategory);
+    }
+    if (params?.brand && params.brand !== 'all') {
+      searchParams.append('brand', params.brand);
+    }
+    if (params?.collection && params.collection !== 'all') {
+      searchParams.append('collection', params.collection);
+    }
+    if (params?.status && params.status !== 'all') {
+      searchParams.append('status', params.status.toUpperCase());
+    }
+    if (params?.search) {
+      searchParams.append('search', params.search);
+    }
+
+    const path = storefront ? '/customer/catalog/products' : '/owner/products';
+    const items: Product[] = [];
+    for (let page = 1; ; page++) {
+      if (storefront) {
+        searchParams.set('page', String(page));
+        searchParams.set('limit', '100');
+      }
+      const query = searchParams.toString();
+      const res = await apiClient.get<ApiResponse<BackendProduct[]> | BackendProduct[]>(query ? `${path}?${query}` : path);
+      const list = Array.isArray(res) ? res : res?.data;
+      if (!Array.isArray(list)) throw new Error('Invalid product list response');
+      items.push(...list.map(mapBackendProductToFrontend));
+      if (!storefront || list.length < 100) return items;
+    }
+  },
+
+  /**
+   * Get a single published product by slug from public storefront catalog
+   */
+  async getPublicProductBySlug(slug: string): Promise<Product | undefined> {
+    const endpoint = `/customer/catalog/products/${encodeURIComponent(slug)}`;
+    const res = await apiClient.get<ApiResponse<BackendProduct> | BackendProduct>(endpoint);
+    const rawProduct = res && typeof res === 'object' && 'data' in res ? res.data : res;
+    if (rawProduct && rawProduct.id) {
+      return mapBackendProductToFrontend(rawProduct);
+    }
+    return undefined;
   },
 
   /**
    * Get a single product by ID or Slug from backend
    */
   async getProductById(idOrSlug: string): Promise<Product | undefined> {
-    try {
-      const endpoint = `/owner/products/${idOrSlug}`;
-      const res = await apiClient.get<ApiResponse<BackendProduct> | BackendProduct>(endpoint);
-      const rawProduct = res && typeof res === 'object' && 'data' in res ? res.data : res;
-      if (rawProduct && rawProduct.id) {
-        return mapBackendProductToFrontend(rawProduct);
-      }
-      return undefined;
-    } catch {
-      return undefined;
+    const endpoint = `/owner/products/${idOrSlug}`;
+    const res = await apiClient.get<ApiResponse<BackendProduct> | BackendProduct>(endpoint);
+    const rawProduct = res && typeof res === 'object' && 'data' in res ? res.data : res;
+    if (rawProduct && rawProduct.id) {
+      return mapBackendProductToFrontend(rawProduct);
     }
+    return undefined;
   },
 
   /**
@@ -242,16 +247,14 @@ export const productService = {
    * Save or update product helper
    */
   async saveProduct(product: Product): Promise<Product> {
-    try {
-      if (product.id) {
-        const res = await apiClient.patch<ApiResponse<BackendProduct>>(`/owner/products/${product.id}`, product);
-        return res?.data ? mapBackendProductToFrontend(res.data) : product;
-      }
-      const res = await apiClient.post<ApiResponse<BackendProduct>>('/owner/products', product);
-      return res?.data ? mapBackendProductToFrontend(res.data) : product;
-    } catch {
-      return product;
+    if (product.id) {
+      const res = await apiClient.patch<ApiResponse<BackendProduct>>(`/owner/products/${product.id}`, product);
+      if (!res?.data) throw new Error('Product update returned no product data');
+      return mapBackendProductToFrontend(res.data);
     }
+    const res = await apiClient.post<ApiResponse<BackendProduct>>('/owner/products', product);
+    if (!res?.data) throw new Error('Product creation returned no product data');
+    return mapBackendProductToFrontend(res.data);
   },
 
   /**
@@ -275,13 +278,9 @@ export const productService = {
     variantId: string,
     delta: number,
   ): Promise<boolean> {
-    try {
-      await apiClient.patch(`/owner/products/${productId}/variants/${variantId}/stock`, {
-        delta,
-      });
-      return true;
-    } catch {
-      return true;
-    }
+    await apiClient.patch(`/owner/products/${productId}/variants/${variantId}/stock`, {
+      delta,
+    });
+    return true;
   },
 };

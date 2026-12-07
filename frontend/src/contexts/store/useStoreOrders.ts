@@ -21,6 +21,12 @@ import { orderService, CreateOrderPayload, type BackendOrder } from '@/services/
 
 // Helper to transform backend order response to frontend Order interface
 function mapBackendOrderToFrontend(item: BackendOrder): Order {
+  const toIsoDate = (value?: string) => {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  };
+
   return {
     id: item.id,
     number: item.number || '',
@@ -28,7 +34,7 @@ function mapBackendOrderToFrontend(item: BackendOrder): Order {
     customerName: item.customerName || '',
     email: item.email || '',
     phone: item.phone || '',
-    createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString(),
+    createdAt: toIsoDate(item.createdAt),
     items: (item.items || []).map((i) => ({
       productId: i.productId || '',
       variantId: i.variantId || '',
@@ -47,10 +53,11 @@ function mapBackendOrderToFrontend(item: BackendOrder): Order {
     total: Number(item.total) || 0,
     refunded: Number(item.refunded) || 0,
     couponCode: item.couponCode || undefined,
-    paymentMethod: (item.paymentMethod?.toLowerCase() || 'cod') as PaymentMethod,
-    paymentStatus: (item.paymentStatus?.toLowerCase() || 'pending') as PaymentStatus,
-    status: (item.status?.toLowerCase() || 'confirmed') as OrderStatus,
-    fulfillmentStatus: (item.fulfillmentStatus?.toLowerCase() || 'unfulfilled') as FulfillmentStatus,
+    paymentMethod: (item.paymentMethod?.toLowerCase() || 'unknown') as PaymentMethod,
+    paymentStatus: (item.paymentStatus?.toLowerCase() || 'unknown') as PaymentStatus,
+    status: (item.status?.toLowerCase() || 'unknown') as OrderStatus,
+    fulfillmentStatus:
+      (item.fulfillmentStatus?.toLowerCase() || 'unknown') as FulfillmentStatus,
     shippingAddress: item.shippingAddress
       ? {
           id: item.shippingAddress.id || `addr-${item.id}`,
@@ -62,22 +69,22 @@ function mapBackendOrderToFrontend(item: BackendOrder): Order {
           district: item.shippingAddress.district || '',
         }
       : { id: `addr-${item.id}`, label: 'Delivery Address', name: '', phone: '', line1: '', area: '', district: '' },
-    shippingMethod: item.shippingMethod || 'standard',
+    shippingMethod: item.shippingMethod || '',
     courier: item.courier || undefined,
     tracking: item.trackingNumber || undefined,
     timeline: (item.timeline || []).map((t) => ({
-      at: t.createdAt ? new Date(t.createdAt).toISOString() : new Date().toISOString(),
+      at: toIsoDate(t.createdAt),
       label: t.label || '',
       by: t.by || undefined,
       note: t.note || undefined,
     })),
     attempts: (item.attempts || []).map((a) => ({
       id: a.id || '',
-      method: (a.method?.toLowerCase() || 'cod') as PaymentMethod,
+      method: (a.method?.toLowerCase() || 'unknown') as PaymentMethod,
       amount: Number(a.amount) || 0,
       status: (a.status?.toLowerCase() || 'pending') as PaymentStatus,
       ref: a.gatewayRef || '',
-      at: a.createdAt ? new Date(a.createdAt).toISOString() : new Date().toISOString(),
+      at: toIsoDate(a.createdAt),
     })),
     notes: [],
     channel: (item.channel?.toLowerCase() === 'manual' ? 'manual' : 'online') as 'online' | 'manual',
@@ -135,26 +142,22 @@ export function useStoreOrders(
 
   const placeOrder = useCallback(
     async (input: PlaceOrderInput): Promise<Order> => {
-      if (!user?.id) {
-        if (typeof window !== 'undefined') {
-          window.location.href = '/login?next=/checkout';
-        }
-        throw new Error('Please log in to place an order.');
-      }
-
       const lines = cart.filter((i) => !i.savedForLater);
       const items = lines.map((i) => {
         const p = products.find((x) => x.id === i.productId);
         const v = p?.variants.find((x) => x.id === i.variantId);
+        if (!p || !v) {
+          throw new Error('A cart item is unavailable. Remove it and try again.');
+        }
         return {
           productId: i.productId,
           variantId: i.variantId,
-          title: p?.title || 'Product',
+          title: p.title,
           image: p?.images?.[0] || '',
-          color: v?.color || '',
-          size: v?.size || '',
-          sku: v?.sku || `SKU-${i.productId.slice(0, 6)}`,
-          price: v ? variantPrice(v) : 0,
+          color: v.color || '',
+          size: v.size || '',
+          sku: v.sku || '',
+          price: variantPrice(v),
           qty: i.qty,
         };
       });

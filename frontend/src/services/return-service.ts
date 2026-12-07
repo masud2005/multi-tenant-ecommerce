@@ -105,11 +105,17 @@ export interface CreateCustomerReturnPayload {
 
 // Mapper to transform backend ReturnRequest into frontend ReturnRequest
 export function mapBackendReturnToFrontend(item: BackendReturn): ReturnView {
+  const toIsoDate = (value?: string) => {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  };
   const photosArray = Array.isArray(item.photos) ? item.photos : [];
   return {
     id: item.id,
-    orderNumber: item.order?.number || item.orderId || 'Order',
-    customerName: item.customerName || item.order?.customerName || 'Customer',
+    orderNumber: item.order?.number || item.orderId || 'Order number unavailable',
+    customerName:
+      item.customerName || item.order?.customerName || 'Customer name unavailable',
     reason: item.reason || '',
     details: item.details || '',
     photos: photosArray.length,
@@ -122,9 +128,9 @@ export function mapBackendReturnToFrontend(item: BackendReturn): ReturnView {
     status: (item.status?.toLowerCase() || 'requested') as ReturnStatus,
     amount: Number(item.amount) || 0,
     inspectionNote: item.inspectionNote || undefined,
-    createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString(),
+    createdAt: toIsoDate(item.createdAt),
     timeline: (item.timeline || []).map((t) => ({
-      at: t.createdAt ? new Date(t.createdAt).toISOString() : new Date().toISOString(),
+      at: toIsoDate(t.createdAt),
       label: t.label || '',
       by: t.by || undefined,
       note: t.note || undefined,

@@ -179,6 +179,19 @@ export class AuthService {
       );
     }
 
+    const membership = meta?.tenantId
+      ? user.tenantMemberships.find(
+          (entry) =>
+            entry.tenantId === meta.tenantId &&
+            !entry.deletedAt &&
+            entry.status === 'active',
+        )
+      : user.tenantMemberships[0];
+    if (meta?.tenantId && user.role !== UserRole.CUSTOMER && !membership) {
+      throw new InvalidCredentialsException();
+    }
+    const tenantId = meta?.tenantId || membership?.tenantId;
+
     await this.prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
@@ -193,8 +206,7 @@ export class AuthService {
     // Track customer login event for conversion rate analytics
     if (user.role === UserRole.CUSTOMER) {
       try {
-        let targetTenantId: string | undefined =
-          user.tenantMemberships?.[0]?.tenantId;
+        let targetTenantId: string | undefined = tenantId;
         if (!targetTenantId) {
           const profile = await this.prisma.customerProfile.findFirst({
             where: { userId: user.id, deletedAt: null },
@@ -224,8 +236,6 @@ export class AuthService {
       }
     }
 
-    const membership = user.tenantMemberships?.[0];
-    const tenantId = membership?.tenantId;
     const isOwner = Boolean(
       membership?.isOwner ||
       user.role === UserRole.OWNER ||
@@ -285,7 +295,7 @@ export class AuthService {
     );
   }
 
-  async refreshToken(dto: RefreshTokenDto) {
+  async refreshToken(dto: RefreshTokenDto, domainTenantId?: string) {
     try {
       const refreshSecret = this.configService.get<string>(
         'jwt.refreshSecret',
@@ -302,27 +312,59 @@ export class AuthService {
       const user = await this.prisma.user.findUnique({
         where: { id: decoded.sub },
         include: {
-          tenantMemberships: true,
+          tenantMemberships: { include: { role: true } },
         },
       });
       if (!user || user.status !== UserStatus.ACTIVE) {
         throw new UnauthorizedException('Invalid or expired refresh token');
       }
 
-      const membership = user.tenantMemberships?.[0];
-      const tenantId = membership?.tenantId;
+      if (
+        domainTenantId &&
+        decoded.tenantId &&
+        domainTenantId !== decoded.tenantId
+      ) {
+        throw new UnauthorizedException(
+          'Session does not belong to this store',
+        );
+      }
+      const requestedTenantId = domainTenantId || decoded.tenantId;
+      const membership = requestedTenantId
+        ? user.tenantMemberships.find(
+            (entry) =>
+              entry.tenantId === requestedTenantId &&
+              !entry.deletedAt &&
+              entry.status === 'active',
+          )
+        : user.tenantMemberships[0];
+      if (domainTenantId && user.role !== UserRole.CUSTOMER && !membership) {
+        throw new UnauthorizedException(
+          'Session does not belong to this store',
+        );
+      }
+      const tenantId = requestedTenantId || membership?.tenantId;
       const isOwner = Boolean(
         membership?.isOwner ||
         user.role === UserRole.OWNER ||
         String(user.role) === 'SUPER_ADMIN',
       );
+      const staffRole = isOwner ? 'Owner' : membership?.role?.name;
+      const permissions =
+        membership?.role?.permissions || (isOwner ? { all: ['*'] } : {});
+      const effectiveRole = isOwner
+        ? 'OWNER'
+        : membership
+          ? 'STAFF'
+          : user.role;
       const payload = {
         sub: user.id,
         email: user.email,
         name: user.name || 'User',
-        role: user.role,
+        role: effectiveRole,
         tenantId,
         isOwner,
+        staffRole,
+        permissions,
       };
 
       const tokens = decoded.sid
@@ -347,8 +389,11 @@ export class AuthService {
             name: user.name,
             email: user.email,
             phone: user.phone || undefined,
-            role: user.role,
+            role: effectiveRole,
             tenantId,
+            isOwner,
+            staffRole,
+            permissions,
           },
         },
         'Token refreshed successfully',
@@ -458,7 +503,7 @@ export class AuthService {
     }
 
     const member = await this.prisma.tenantMember.findFirst({
-      where: { inviteToken: token, deletedAt: null },
+      where: { inviteToken: token, deletedAt: null, tenantId: meta?.tenantId },
       include: {
         user: true,
         role: true,
@@ -619,7 +664,7 @@ export class AuthService {
     return '/admin';
   }
 
-  async getProfile(userId: string) {
+  async getProfile(userId: string, tenantId?: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -632,7 +677,7 @@ export class AuthService {
         lastLoginAt: true,
         createdAt: true,
         customerProfiles: {
-          where: { deletedAt: null },
+          where: { deletedAt: null, tenantId },
           take: 1,
           select: {
             id: true,
@@ -646,6 +691,7 @@ export class AuthService {
           },
         },
         tenantMemberships: {
+          where: { tenantId, deletedAt: null, status: 'active' },
           select: {
             tenantId: true,
             isOwner: true,
@@ -702,7 +748,7 @@ export class AuthService {
         ordersCount: profile?.ordersCount || 0,
         totalSpent: Number(profile?.totalSpent || 0),
         storeCredit: Number(profile?.storeCredit || 0),
-        tenantId: membership?.tenantId || profile?.tenantId || null,
+        tenantId: tenantId || membership?.tenantId || profile?.tenantId || null,
         store: membership?.tenant
           ? {
               id: membership.tenant.id,
@@ -715,7 +761,11 @@ export class AuthService {
     );
   }
 
-  async updateProfile(userId: string, dto: UpdateProfileDto) {
+  async updateProfile(
+    userId: string,
+    dto: UpdateProfileDto,
+    tenantId?: string,
+  ) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
     });
@@ -744,7 +794,7 @@ export class AuthService {
     });
 
     await this.prisma.customerProfile.updateMany({
-      where: { userId: user.id, deletedAt: null },
+      where: { userId: user.id, deletedAt: null, tenantId },
       data: {
         name: updatedUser.name || 'Customer',
         phone: updatedUser.phone,
@@ -753,6 +803,6 @@ export class AuthService {
       },
     });
 
-    return this.getProfile(userId);
+    return this.getProfile(userId, tenantId);
   }
 }

@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { StoreDomainGuard } from './common/guards/store-domain.guard';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -40,6 +42,6 @@ import { StorageModule } from './shared/storage/storage.module';
     ModulesModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, { provide: APP_GUARD, useClass: StoreDomainGuard }],
 })
 export class AppModule {}

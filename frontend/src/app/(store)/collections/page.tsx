@@ -48,12 +48,17 @@ export default function CollectionsPage() {
               className="group relative flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-all duration-300 hover:-translate-y-1 hover:shadow-pop"
             >
               <div className="relative aspect-[16/10] w-full overflow-hidden bg-subtle">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={col.image || 'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=800&q=80'}
-                  alt={col.name}
-                  className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                />
+                {col.image ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={col.image}
+                    alt={col.name}
+                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    onError={(e) => {
+                      e.currentTarget.hidden = true;
+                    }}
+                  />
+                ) : null}
                 <div className="absolute inset-0 bg-gradient-to-t from-ink/60 via-ink/10 to-transparent" />
                 {col.isFeatured && (
                   <span className="absolute top-3 right-3 rounded-full bg-clay px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-white shadow-sm">
@@ -62,7 +67,7 @@ export default function CollectionsPage() {
                 )}
                 <div className="absolute bottom-3 left-3 right-3 text-canvas">
                   <p className="text-xs font-medium text-canvas/80">
-                    {count > 0 ? `${count} items` : 'Curated collection'}
+                    {`${count} items`}
                   </p>
                   <h2 className="font-display text-xl font-semibold text-canvas">
                     {col.name}
@@ -71,9 +76,9 @@ export default function CollectionsPage() {
               </div>
 
               <div className="flex flex-1 flex-col justify-between p-5">
-                <p className="text-sm text-ink-soft line-clamp-2">
-                  {col.description || 'Explore unique handpicked items in this collection.'}
-                </p>
+                {col.description ? (
+                  <p className="text-sm text-ink-soft line-clamp-2">{col.description}</p>
+                ) : null}
 
                 <div className="mt-4 flex items-center gap-1.5 text-xs font-semibold text-clay group-hover:underline">
                   <span>Explore collection</span>

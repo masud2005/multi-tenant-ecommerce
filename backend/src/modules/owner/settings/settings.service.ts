@@ -10,10 +10,6 @@ import { StorageService } from '../../../shared/storage/storage.service';
 import { UpdateStoreSettingsDto } from './dto';
 import { toInputJson } from '../../../common/helpers/json.helper';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
-import {
-  DEFAULT_STORE_SHIPPING,
-  mergeStoreShippingDefaults,
-} from '../../../common/constants/shipping.constant';
 
 function jsonText(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -107,32 +103,8 @@ export class SettingsService {
       tiktok: jsonText(socialsObj.tiktok),
     };
 
-    // Ensure shipping defaults exist in DB (Inside Dhaka ৳70 / Outside ৳150)
     const existingSettings = (tenant.settings as Record<string, unknown>) || {};
-    const existingShipping =
-      (existingSettings.shipping as Record<string, unknown>) || {};
-    const shipping = mergeStoreShippingDefaults(existingShipping);
-    const shippingIncomplete =
-      typeof existingShipping.insideDhaka !== 'number' ||
-      typeof existingShipping.outsideDhaka !== 'number';
-
-    const settings = {
-      ...existingSettings,
-      shipping,
-    };
-
-    if (shippingIncomplete) {
-      try {
-        await this.prisma.tenant.update({
-          where: { id: targetTenantId },
-          data: { settings },
-        });
-      } catch (err) {
-        this.logger.warn(
-          `Could not persist default shipping for tenant ${targetTenantId}: ${String(err)}`,
-        );
-      }
-    }
+    const settings = existingSettings;
 
     const formattedData = {
       ...tenant,
@@ -213,7 +185,6 @@ export class SettingsService {
         },
         shipping: (() => {
           const mergedShipping: Record<string, unknown> = {
-            ...DEFAULT_STORE_SHIPPING,
             ...((existingSettings.shipping as Record<string, unknown>) || {}),
             ...((incoming.shipping as Record<string, unknown>) || {}),
           };
@@ -223,7 +194,7 @@ export class SettingsService {
           delete mergedShipping.restockOnReturn;
           delete mergedShipping.couriers;
           delete mergedShipping.logisticsOverview;
-          return mergeStoreShippingDefaults(mergedShipping);
+          return mergedShipping;
         })(),
         pm: {
           ...((existingSettings.pm as Record<string, unknown>) || {}),

@@ -701,7 +701,11 @@ export class ProductService {
   }
 
   // Get all products with filters, search, and pagination
-  async findAll(query?: QueryProductDto, tenantId?: string) {
+  async findAll(
+    query?: QueryProductDto,
+    tenantId?: string,
+    storefront = false,
+  ) {
     let resolvedTenantId = tenantId;
     if (!resolvedTenantId) {
       const activeTenant = await this.prisma.tenant.findFirst({
@@ -721,7 +725,9 @@ export class ProductService {
     };
 
     // Filter by Status
-    if (query?.status) {
+    if (storefront) {
+      where.status = 'PUBLISHED';
+    } else if (query?.status) {
       where.status = query.status;
     }
 
@@ -795,6 +801,7 @@ export class ProductService {
 
     const products = await this.prisma.product.findMany({
       where,
+      omit: storefront ? { cost: true } : undefined,
       include: {
         category: {
           select: {
@@ -844,7 +851,7 @@ export class ProductService {
           },
         },
       },
-      orderBy: { [sortBy]: sortOrder },
+      orderBy: [{ [sortBy]: sortOrder }, { id: 'asc' }],
       skip,
       take: limit,
     });
@@ -853,25 +860,17 @@ export class ProductService {
   }
 
   // Get single product details by ID or Slug
-  async findOne(idOrSlug: string, tenantId?: string) {
-    let resolvedTenantId = tenantId;
-    if (!resolvedTenantId) {
-      const activeTenant = await this.prisma.tenant.findFirst({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-      });
-      resolvedTenantId = activeTenant?.id;
-    }
-
-    if (!resolvedTenantId) {
+  async findOne(idOrSlug: string, tenantId?: string, storefront = false) {
+    if (!tenantId) {
       throw new NotFoundException('Product');
     }
 
     const product = await this.prisma.product.findFirst({
       where: {
         OR: [{ id: idOrSlug }, { slug: idOrSlug }],
-        tenantId: resolvedTenantId,
+        tenantId,
         deletedAt: null,
+        ...(storefront ? { status: 'PUBLISHED' } : {}),
       },
       include: {
         category: {
@@ -900,7 +899,7 @@ export class ProductService {
           orderBy: { order: 'asc' },
         },
         variants: {
-          where: { deletedAt: null },
+          where: storefront ? { deletedAt: null, enabled: true } : { deletedAt: null },
           orderBy: { createdAt: 'asc' },
         },
         collections: {
@@ -915,6 +914,7 @@ export class ProductService {
           },
         },
         reviews: {
+          where: storefront ? { status: 'PUBLISHED', deletedAt: null } : undefined,
           take: 10,
           orderBy: { createdAt: 'desc' },
         },
@@ -932,28 +932,21 @@ export class ProductService {
       throw new NotFoundException('Product');
     }
 
+    const result = storefront ? { ...product, cost: undefined } : product;
     return ResponseHelper.success(
-      product,
+      result,
       'Product details retrieved successfully',
     );
   }
 
   // Delete product (soft delete) and remove its images from Cloudinary storage
   async remove(idOrSlug: string, tenantId?: string) {
-    let resolvedTenantId = tenantId;
-    if (!resolvedTenantId) {
-      const activeTenant = await this.prisma.tenant.findFirst({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-      });
-      resolvedTenantId = activeTenant?.id;
-    }
-
-    if (!resolvedTenantId) {
+    if (!tenantId) {
       throw new ConflictException(
         'Tenant could not be resolved from authenticated user token.',
       );
     }
+    const resolvedTenantId = tenantId;
 
     const product = await this.prisma.product.findFirst({
       where: {

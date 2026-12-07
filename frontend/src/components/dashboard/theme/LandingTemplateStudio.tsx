@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { toast } from 'sonner';
 import { Panel } from '@/components/dashboard/shared/Panel';
+import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
 import { Switch } from '@/components/ui/Switch';
 import { useLandingConfig } from '@/components/store/landing';
 import {
@@ -61,10 +62,12 @@ const SECTION_COPY: Record<
   ],
 };
 
-export function LandingTemplateStudio() {
+export function LandingTemplateStudio({ onPreview }: { onPreview: (config: LandingConfig) => void }) {
   const { config, ready, save } = useLandingConfig();
   const [draft, setDraft] = useState<LandingConfig>(DEFAULT_LANDING_CONFIG);
   const [hydrated, setHydrated] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [editing, setEditing] = useState<LandingSectionId | null>(null);
 
   useEffect(() => {
@@ -73,15 +76,38 @@ export function LandingTemplateStudio() {
     setHydrated(true);
   }, [ready, hydrated, config]);
 
-  const commit = (next: LandingConfig, message?: string) => {
+  useEffect(() => {
+    if (hydrated) onPreview(draft);
+  }, [draft, hydrated, onPreview]);
+
+  const commit = (next: LandingConfig) => {
     setDraft(next);
-    save(next);
-    if (message) toast.success(message);
+    setDirty(true);
   };
+
+  const publish = async () => {
+    setSaving(true);
+    try {
+      await save(draft);
+      setDirty(false);
+      toast.success('Homepage published.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not publish the homepage.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const publishButton = (
+    <GuardedButton module="theme" action="update" size="sm" disabled={!dirty || saving || !ready} onClick={publish}>
+      {saving ? 'Publishing...' : 'Publish homepage'}
+    </GuardedButton>
+  );
+
+  if (!hydrated) return <p className="text-sm text-ink-muted">Loading homepage settings...</p>;
 
   const chooseDesign = (sectionId: LandingSectionId, design: string) => {
     if (draft.designs[sectionId].design === design) return;
-    const option = SECTION_DESIGNS[sectionId].find((item) => item.id === design);
     commit(
       {
         ...draft,
@@ -90,7 +116,6 @@ export function LandingTemplateStudio() {
           [sectionId]: { ...draft.designs[sectionId], design },
         },
       },
-      `${SECTION_LABELS[sectionId]} is using ${option?.name || 'this design'}.`
     );
   };
 
@@ -105,9 +130,8 @@ export function LandingTemplateStudio() {
   };
 
   const saveField = (key: keyof LandingConfig, value: string) => {
-    const next = { ...draft, [key]: value };
-    setDraft(next);
-    save(next);
+    setDraft((current) => ({ ...current, [key]: value }));
+    setDirty(true);
   };
 
   const saveHeroSlides = (heroSlides: LandingHeroSlide[]) => {
@@ -147,7 +171,8 @@ export function LandingTemplateStudio() {
           </button>
         }
       >
-        <div className="space-y-4">
+        <fieldset disabled={saving} className="space-y-4">
+          {publishButton}
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-medium text-ink">Show on the homepage</p>
             <Switch
@@ -206,19 +231,13 @@ export function LandingTemplateStudio() {
                       <textarea
                         value={value}
                         rows={3}
-                        onChange={(event) =>
-                          setDraft((current) => ({ ...current, [field.key]: event.target.value }))
-                        }
-                        onBlur={(event) => saveField(field.key, event.currentTarget.value)}
+                        onChange={(event) => saveField(field.key, event.currentTarget.value)}
                         className={inputClass}
                       />
                     ) : (
                       <input
                         value={value}
-                        onChange={(event) =>
-                          setDraft((current) => ({ ...current, [field.key]: event.target.value }))
-                        }
-                        onBlur={(event) => saveField(field.key, event.currentTarget.value)}
+                        onChange={(event) => saveField(field.key, event.currentTarget.value)}
                         className={inputClass}
                       />
                     )}
@@ -227,7 +246,7 @@ export function LandingTemplateStudio() {
               })}
             </div>
           )}
-        </div>
+        </fieldset>
       </Panel>
     );
   }
@@ -237,6 +256,7 @@ export function LandingTemplateStudio() {
       title="Homepage sections"
       description="Open a section to choose its design, edit text, and manage Hero / Offer images."
     >
+      {publishButton}
       <ul className="divide-y divide-line">
         {LANDING_SECTION_IDS.map((sectionId) => {
           const setting = draft.designs[sectionId];

@@ -11,6 +11,7 @@ export interface ThemeTokens {
   fontBody: string;
   borderRadius: string;
   cardStyle: string;
+  themeStyle?: 'solid' | 'gradient' | null;
   customCss?: string;
 }
 

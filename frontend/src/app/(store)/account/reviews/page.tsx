@@ -147,7 +147,8 @@ export default function AccountReviewsPage() {
             ) : (
               <div className="space-y-4">
                 {mine.map((r) => {
-                  const productTitle = r.product?.title || r.productTitle || 'Product';
+                  const productTitle =
+                    r.product?.title || r.productTitle || 'Product title unavailable';
                   const productSlug = r.product?.slug;
 
                   return (

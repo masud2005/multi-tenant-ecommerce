@@ -63,82 +63,25 @@ export interface AddToCartPayload {
   tenantId?: string;
 }
 
-export const GUEST_SESSION_KEY = 'tanti_guest_session_token';
-
-export function getOrCreateSessionToken(): string {
-  if (typeof window === 'undefined') return 'guest_default';
-  let token = localStorage.getItem(GUEST_SESSION_KEY);
-  if (!token) {
-    token = `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-    localStorage.setItem(GUEST_SESSION_KEY, token);
-  }
-  return token;
-}
-
 export const cartService = {
-  /**
-   * Get current cart
-   */
-  async getCart(sessionToken?: string): Promise<ApiResponse<BackendCartResponse>> {
-    const token = sessionToken || getOrCreateSessionToken();
-    return await apiClient.get<ApiResponse<BackendCartResponse>>('/cart', {
-      'x-session-token': token,
-    });
+  getCart() {
+    return apiClient.get<ApiResponse<BackendCartResponse>>('/cart');
   },
 
-  /**
-   * Add item to cart and persist in database
-   */
-  async addToCart(
-    payload: AddToCartPayload,
-  ): Promise<ApiResponse<BackendCartResponse>> {
-    const sessionToken = payload.sessionToken || getOrCreateSessionToken();
-    return await apiClient.post<ApiResponse<BackendCartResponse>>(
-      '/cart/items',
-      {
-        ...payload,
-        sessionToken,
-      },
-      {
-        'x-session-token': sessionToken,
-      },
+  addToCart(payload: AddToCartPayload) {
+    return apiClient.post<ApiResponse<BackendCartResponse>>('/cart/items', payload);
+  },
+
+  updateItem(itemIdOrVariantId: string, changes: { qty?: number; savedForLater?: boolean; variantId?: string }) {
+    return apiClient.patch<ApiResponse<BackendCartResponse>>(
+      '/cart/items/' + encodeURIComponent(itemIdOrVariantId),
+      changes,
     );
   },
 
-  /**
-   * Update item quantity or savedForLater status
-   */
-  async updateQuantity(
-    itemIdOrVariantId: string,
-    qty?: number,
-    savedForLater?: boolean,
-  ): Promise<ApiResponse<BackendCartResponse>> {
-    const sessionToken = getOrCreateSessionToken();
-    return await apiClient.patch<ApiResponse<BackendCartResponse>>(
-      `/cart/items/${itemIdOrVariantId}`,
-      {
-        qty,
-        savedForLater,
-        sessionToken,
-      },
-      {
-        'x-session-token': sessionToken,
-      },
-    );
-  },
-
-  /**
-   * Remove item completely from cart
-   */
-  async removeItem(
-    itemIdOrVariantId: string,
-  ): Promise<ApiResponse<BackendCartResponse>> {
-    const sessionToken = getOrCreateSessionToken();
-    return await apiClient.delete<ApiResponse<BackendCartResponse>>(
-      `/cart/items/${itemIdOrVariantId}`,
-      {
-        'x-session-token': sessionToken,
-      },
+  removeItem(itemIdOrVariantId: string) {
+    return apiClient.delete<ApiResponse<BackendCartResponse>>(
+      '/cart/items/' + encodeURIComponent(itemIdOrVariantId),
     );
   },
 };

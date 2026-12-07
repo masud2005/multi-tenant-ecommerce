@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import { themeService } from '@/services/theme-service';
 import {
   getEcommerceThemePreset,
@@ -8,73 +9,55 @@ import {
   DEFAULT_LIGHT_THEME_ID,
   findMatchingPresetId,
 } from '@/components/dashboard/theme/ecommerce-themes';
-import { THEME_STORAGE_KEY, type ThemeSettingsState } from '@/contexts/ThemeContext';
 import type { TenantTheme } from '@/types/theme';
 
-function applyStoredTheme(): boolean {
-  try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as Partial<ThemeSettingsState>;
-    if (!parsed?.themePresetId) return false;
-    const preset = getEcommerceThemePreset(parsed.themePresetId);
-    const style = parsed.themeStyle === 'gradient' ? 'gradient' : parsed.themeStyle === 'solid' ? 'solid' : preset.style;
-    applyEcommerceTheme(preset, style);
-    return true;
-  } catch {
-    return false;
+function applyPublishedTheme(theme: TenantTheme) {
+  let style = document.querySelector<HTMLStyleElement>('style[data-store-theme]');
+  if (!style) {
+    style = document.createElement('style');
+    style.dataset.storeTheme = '';
+    document.head.appendChild(style);
   }
+  style.textContent = theme.customCss ?? '';
+  const preset = getEcommerceThemePreset(findMatchingPresetId(theme.primaryColor, theme.canvasColor));
+  applyEcommerceTheme({
+    ...preset,
+    colors: {
+      ...preset.colors,
+      accent: theme.accentColor || preset.colors.accent,
+      background: theme.canvasColor || preset.colors.background,
+      card: theme.surfaceColor || preset.colors.card,
+      foreground: theme.inkColor || preset.colors.foreground,
+    },
+    fontHeading: theme.fontHeading || preset.fontHeading,
+    fontBody: theme.fontBody || preset.fontBody,
+    borderRadius: theme.borderRadius || preset.borderRadius,
+    cardStyle: theme.cardStyle === 'portrait-hover' || theme.cardStyle === 'square-minimal' || theme.cardStyle === 'portrait-quickadd'
+      ? theme.cardStyle : preset.cardStyle,
+  }, theme.themeStyle ?? preset.style);
 }
 
 export function StoreThemeInjector() {
+  const isDashboard = usePathname()?.startsWith('/admin');
   useEffect(() => {
     let cancelled = false;
-
-    async function fetchAndApply() {
-      if (applyStoredTheme()) return;
-
-      try {
-        const res = await themeService.getLiveTheme();
-        if (cancelled || applyStoredTheme()) return;
-        if (res && res.success && res.data) {
-          const matchedId = findMatchingPresetId(res.data.primaryColor, res.data.canvasColor);
-          const preset = getEcommerceThemePreset(matchedId);
-          applyEcommerceTheme(preset, 'solid');
-          return;
-        }
-      } catch {
-        if (cancelled || applyStoredTheme()) return;
-        applyEcommerceTheme(getEcommerceThemePreset(DEFAULT_LIGHT_THEME_ID), 'solid');
-      }
-    }
-
-    fetchAndApply();
-
-    const onLocalChange = () => {
-      applyStoredTheme();
-    };
+    themeService.getLiveTheme().then((response) => {
+      if (!cancelled && response.success && response.data) applyPublishedTheme(response.data);
+    }).catch(() => {
+      if (!cancelled) applyEcommerceTheme(getEcommerceThemePreset(DEFAULT_LIGHT_THEME_ID));
+    });
 
     const onPublished = (event: Event) => {
-      if (applyStoredTheme()) return;
-      const detail = (event as CustomEvent<TenantTheme>).detail;
-      if (!detail) return;
-      const matchedId = findMatchingPresetId(detail.primaryColor, detail.canvasColor);
-      applyEcommerceTheme(getEcommerceThemePreset(matchedId), 'solid');
+      const theme = (event as CustomEvent<TenantTheme>).detail;
+      if (theme) applyPublishedTheme(theme);
     };
-
-    window.addEventListener('tanti-theme-changed', onLocalChange);
-    window.addEventListener('storage', onLocalChange);
     window.addEventListener('tanti-theme-published', onPublished);
-
     return () => {
       cancelled = true;
-      window.removeEventListener('tanti-theme-changed', onLocalChange);
-      window.removeEventListener('storage', onLocalChange);
+      document.querySelector('style[data-store-theme]')?.remove();
       window.removeEventListener('tanti-theme-published', onPublished);
     };
-  }, []);
+  }, [isDashboard]);
 
   return null;
 }
-
-export const AppThemeInjector = StoreThemeInjector;

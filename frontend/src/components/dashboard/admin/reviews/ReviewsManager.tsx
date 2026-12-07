@@ -313,7 +313,8 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
         ) : (
           <ul className="divide-y divide-line">
             {reviewsList.map((review) => {
-              const productTitle = review.product?.title || review.productTitle || 'Product';
+              const productTitle =
+                review.product?.title || review.productTitle || 'Product title unavailable';
               const productImg = review.product?.images?.[0];
               const hasReply = Boolean(review.reply);
               const published = isPublished(review.status);
@@ -329,7 +330,8 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold text-ink">{review.author}</p>
                         <p className="text-sm text-ink-muted">
-                          {formatDate(review.date || review.createdAt || new Date().toISOString())}
+                          {(review.date || review.createdAt) &&
+                            formatDate(review.date || review.createdAt || '')}
                         </p>
                         <div className="mt-1 flex items-center gap-1.5">
                           <Rating value={review.rating} size="sm" />

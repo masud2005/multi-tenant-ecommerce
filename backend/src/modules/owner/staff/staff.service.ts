@@ -20,7 +20,6 @@ import {
   CreateRoleDto,
   UpdateRoleDto,
 } from './dto';
-import { DEFAULT_STORE_SHIPPING } from '../../../common/constants/shipping.constant';
 
 @Injectable()
 export class StaffService {
@@ -37,6 +36,7 @@ export class StaffService {
         where: { id: tenantId },
       });
       if (existing) return existing.id;
+      throw new NotFoundException('Tenant not found');
     }
 
     const defaultTenant = await this.prisma.tenant.findFirst({
@@ -48,20 +48,7 @@ export class StaffService {
       return defaultTenant.id;
     }
 
-    // Auto-create default tenant if DB is freshly reset
-    const createdTenant = await this.prisma.tenant.create({
-      data: {
-        name: 'Tanti Fashion',
-        slug: 'tanti',
-        currency: 'BDT',
-        currencySymbol: '৳',
-        settings: {
-          shipping: { ...DEFAULT_STORE_SHIPPING },
-        },
-      },
-    });
-
-    return createdTenant.id;
+    throw new NotFoundException('No tenant is configured');
   }
 
   // Auto-seed default standard roles for a tenant if none exist

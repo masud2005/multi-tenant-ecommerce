@@ -18,8 +18,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useStore } from '@/contexts/StoreContext';
+import { useTenant } from '@/contexts/TenantContext';
 import { useAdmin } from '@/contexts/AdminContext';
-import { images } from '@/data/images';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { Panel } from '@/components/dashboard/shared/Panel';
 import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
@@ -58,15 +58,15 @@ const blankProduct: Product = {
   rating: 0,
   reviewCount: 0,
   sold: 0,
-  createdAt: new Date().toISOString(),
+  createdAt: '',
   status: 'draft',
   shortDescription: '',
   description: '',
-  colors: [{ name: 'Indigo', hex: '#2E3A67' }],
-  sizes: ['S', 'M', 'L'],
+  colors: [],
+  sizes: [],
   variants: [],
-  specs: [{ label: 'Fabric', value: '' }],
-  weightGrams: 400,
+  specs: [],
+  weightGrams: 0,
   barcode: '',
 };
 
@@ -80,7 +80,6 @@ const palette = [
 ];
 
 const allSizes = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
-const imagePool = Object.values(images);
 
 function slugify(s: string) {
   return s
@@ -94,11 +93,15 @@ export function ProductEditor({ id }: { id?: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { products, saveProduct, addSubcategory } = useStore();
+  const { tenant } = useTenant();
   const { can } = useAdmin();
   const existing = products.find((p) => p.id === id);
 
   const paramCategory = searchParams?.get('category');
   const paramSubcategory = searchParams?.get('subcategory');
+  const duplicateId = searchParams?.get('duplicate') || undefined;
+  const sourceProductId = id || duplicateId;
+  const isDuplicating = Boolean(!id && duplicateId);
 
   // Live Database States
   const [dbCategories, setDbCategories] = useState<CategoryResponseData[]>([]);
@@ -106,6 +109,16 @@ export function ProductEditor({ id }: { id?: string }) {
   const [dbCollections, setDbCollections] = useState<CollectionResponseData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [p, setP] = useState<Product>(() => {
+    if (existing) return existing;
+    return {
+      ...blankProduct,
+      category: (paramCategory || blankProduct.category) as CategoryKey,
+      subcategory: paramSubcategory || blankProduct.subcategory,
+    };
+  });
+  const [loadedProductId, setLoadedProductId] = useState<string | null>(null);
+  const [productLoadErrorId, setProductLoadErrorId] = useState<string | null>(null);
 
   // Fetch Categories, Brands, and Collections from backend
   useEffect(() => {
@@ -142,23 +155,39 @@ export function ProductEditor({ id }: { id?: string }) {
 
   // Fetch product by ID from backend
   useEffect(() => {
-    if (id) {
-      productService.getProductById(id).then((found) => {
-        if (found) {
-          setP(found);
-        }
-      });
-    }
-  }, [id]);
+    if (!sourceProductId) return;
 
-  const [p, setP] = useState<Product>(() => {
-    if (existing) return existing;
-    return {
-      ...blankProduct,
-      category: (paramCategory || blankProduct.category) as CategoryKey,
-      subcategory: paramSubcategory || blankProduct.subcategory,
+    let mounted = true;
+    productService.getProductById(sourceProductId)
+      .then((found) => {
+        if (!mounted) return;
+        if (!found) {
+          setProductLoadErrorId(sourceProductId);
+          toast.error('Product could not be found');
+          return;
+        }
+        setP(isDuplicating
+          ? {
+              ...found,
+              id: '',
+              title: `${found.title} (copy)`,
+              slug: `${found.slug}-copy`,
+              status: 'draft',
+            }
+          : found);
+        setLoadedProductId(sourceProductId);
+      })
+      .catch((err: unknown) => {
+        console.error('Failed to load product:', err);
+        if (!mounted) return;
+        setProductLoadErrorId(sourceProductId);
+        toast.error(asApiError(err).message || 'Failed to load product');
+      });
+
+    return () => {
+      mounted = false;
     };
-  });
+  }, [sourceProductId, isDuplicating]);
 
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -392,14 +421,10 @@ export function ProductEditor({ id }: { id?: string }) {
         const targetId = id || existing?.id || p.id;
         const res = await productService.updateProduct(targetId, payload);
         const updatedData = res?.data;
-
-        const updatedProduct: Product = updatedData
-          ? mapBackendProductToFrontend(updatedData)
-          : {
-              ...p,
-              status: finalStatus,
-              slug: p.slug || slugify(p.title),
-            };
+        if (!updatedData) {
+          throw new Error('Product update returned no product data');
+        }
+        const updatedProduct = mapBackendProductToFrontend(updatedData);
 
         saveProduct(updatedProduct);
         setP(updatedProduct);
@@ -413,15 +438,10 @@ export function ProductEditor({ id }: { id?: string }) {
         // Backend Create Product API (POST /owner/products)
         const response = await productService.createProduct(payload);
         const createdData = response?.data;
-
-        const newSavedProduct: Product = createdData
-          ? mapBackendProductToFrontend(createdData)
-          : {
-              ...p,
-              id: `p${Date.now()}`,
-              slug: p.slug || slugify(p.title),
-              status: finalStatus,
-            };
+        if (!createdData) {
+          throw new Error('Product creation returned no product data');
+        }
+        const newSavedProduct = mapBackendProductToFrontend(createdData);
 
         saveProduct(newSavedProduct);
         setP(newSavedProduct);
@@ -468,6 +488,25 @@ export function ProductEditor({ id }: { id?: string }) {
     [p.variants]
   );
 
+  if (sourceProductId && loadedProductId !== sourceProductId && productLoadErrorId !== sourceProductId) {
+    return <div className="w-full py-12 text-center text-sm text-ink-muted">Loading product...</div>;
+  }
+
+  if (sourceProductId && productLoadErrorId === sourceProductId) {
+    return (
+      <div className="w-full space-y-4 py-12 text-center text-sm text-ink-muted">
+        <p>Product could not be loaded. Please try again.</p>
+        <button
+          type="button"
+          className="text-ink underline underline-offset-4"
+          onClick={() => router.push('/admin/products')}
+        >
+          Back to products
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="w-full space-y-6 pb-24">
       <PageHeader
@@ -513,16 +552,9 @@ export function ProductEditor({ id }: { id?: string }) {
                 variant="secondary"
                 size="sm"
                 onClick={() => {
-                  const copy = {
-                    ...p,
-                    id: `p${Date.now()}`,
-                    title: `${p.title} (copy)`,
-                    slug: `${p.slug}-copy`,
-                    status: 'draft' as const,
-                  };
-                  saveProduct(copy);
-                  router.push(`/admin/products/${copy.id}`);
-                  toast.success('Duplicated as draft');
+                      router.push(
+                        `/admin/products/new?duplicate=${encodeURIComponent(id || existing?.id || p.id)}`
+                      );
                 }}
               >
                 <Copy className="h-4 w-4" aria-hidden /> Duplicate
@@ -664,14 +696,19 @@ export function ProductEditor({ id }: { id?: string }) {
                 <div className="flex flex-col sm:flex-row gap-4 items-start rounded-xl border border-line bg-canvas/20 p-4">
                   {/* URL Preview */}
                   <div className="relative aspect-[3/4] w-28 shrink-0 overflow-hidden rounded-lg border border-line bg-subtle">
-                    <img
-                      src={inputImageUrl.trim() || images.kurta}
-                      alt="Preview"
-                      className="h-full w-full object-cover"
-                    />
-                    <span className="absolute bottom-1 right-1 rounded bg-ink/75 px-1.5 py-0.5 text-xs font-medium text-white">
-                      {inputImageUrl.trim() ? 'Live Preview' : 'Sample'}
-                    </span>
+                    {inputImageUrl.trim() ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={inputImageUrl.trim()}
+                        alt="Preview"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center gap-1 text-ink-muted">
+                        <ImagePlus className="h-5 w-5" aria-hidden />
+                        <span className="text-[10px]">No image selected</span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex-1 w-full space-y-2">
@@ -1038,7 +1075,6 @@ export function ProductEditor({ id }: { id?: string }) {
                 onChange={(e) => set({ barcode: e.target.value })}
                 placeholder="e.g. 8945000123456"
               />
-              <Input label="HS code" defaultValue="6211.42" placeholder="e.g. 6211.42" />
             </div>
             <div className="mt-4 space-y-2">
               <Checkbox
@@ -1052,11 +1088,12 @@ export function ProductEditor({ id }: { id?: string }) {
           <Panel title="Search engine listing">
             <div className="rounded-md bg-canvas p-3">
               <p className="text-sm text-info">
-                tanti.com.bd › products ›{' '}
-                {p.slug || slugify(p.title) || 'new-product'}
+                {tenant.domain ? `${tenant.domain} › ` : 'Store domain not configured › '}
+                products › {p.slug || slugify(p.title)}
               </p>
               <p className="text-base text-[#1a0dab] font-medium">
-                {p.title || 'Product title'} | Tanti
+                {p.title || 'Enter a product title'}
+                {tenant.name && ` | ${tenant.name}`}
               </p>
               <p className="line-clamp-2 text-sm text-ink-soft">
                 {p.shortDescription ||

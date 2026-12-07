@@ -174,11 +174,10 @@ export function AddressSection({
             error={errors.district}
             onChange={(e) => {
               const selectedDistrict = e.target.value;
-              const defaultArea = areasFor(selectedDistrict)[0] || '';
               onNewAddressChange({
                 ...newAddress,
                 district: selectedDistrict,
-                area: defaultArea,
+                area: '',
               });
               if (errors.district) onClearError('district');
             }}

@@ -1,6 +1,3 @@
-export const LANDING_STORAGE_KEY = 'orvio_landing_config';
-export const LANDING_CHANGE_EVENT = 'orvio-landing-changed';
-
 export const LANDING_SECTION_IDS = [
   'hero',
   'categories',
@@ -131,11 +128,11 @@ const COPY_DEFAULTS = {
   featuredTitle: 'New Arrivals Just for You',
   featuredSubtitle: 'Explore the latest trends and handpicked styles that bring out the best in you.',
   featuredCta: 'Shop Collection',
-  promoEyebrow: 'Limited time offer',
-  promoTitle: 'Flat 20% Off',
-  promoSubtitle: 'On selected styles',
-  promoCta: 'Shop Now',
-  promoScript: 'More Style, Less Spend',
+  promoEyebrow: '',
+  promoTitle: '',
+  promoSubtitle: '',
+  promoCta: '',
+  promoScript: '',
   picksEyebrow: 'Best sellers',
   picksTitle: 'Our Top Picks',
   picksSubtitle: 'Loved by many, styled by you.',
@@ -261,22 +258,4 @@ export function normalizeLandingConfig(value: unknown): LandingConfig {
     newsletterSubtitle: asText(source.newsletterSubtitle, base.newsletterSubtitle),
     designs: readDesigns(storedDesigns, source.templateId),
   };
-}
-
-export function readLandingConfig(): LandingConfig {
-  if (typeof window === 'undefined') return DEFAULT_LANDING_CONFIG;
-  try {
-    const raw = window.localStorage.getItem(LANDING_STORAGE_KEY);
-    if (!raw) return DEFAULT_LANDING_CONFIG;
-    return normalizeLandingConfig(JSON.parse(raw));
-  } catch {
-    return DEFAULT_LANDING_CONFIG;
-  }
-}
-
-export function writeLandingConfig(config: LandingConfig) {
-  if (typeof window === 'undefined') return;
-  const next = normalizeLandingConfig(config);
-  window.localStorage.setItem(LANDING_STORAGE_KEY, JSON.stringify(next));
-  window.dispatchEvent(new CustomEvent(LANDING_CHANGE_EVENT));
 }

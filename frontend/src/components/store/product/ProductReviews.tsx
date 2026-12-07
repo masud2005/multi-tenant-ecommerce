@@ -582,7 +582,7 @@ export function ProductReviews({ product }: ProductReviewsProps) {
                   const authorInitial = (rev.author || 'C').charAt(0).toUpperCase();
                   const isVoted = Boolean(rev.helpfulVotedByMe);
                   const displayTitle = getDisplayReviewTitle(rev.title, rev.body);
-                  const stamped = rev.date || rev.createdAt || new Date().toISOString();
+                  const stamped = rev.date || rev.createdAt;
 
                   return (
                     <li key={rev.id} className="p-5 sm:p-6">
@@ -601,7 +601,9 @@ export function ProductReviews({ product }: ProductReviewsProps) {
                         {rev.body}
                       </p>
 
-                      <p className="mt-2 text-xs text-ink-muted">{formatDateTime(stamped)}</p>
+                      {stamped && (
+                        <p className="mt-2 text-xs text-ink-muted">{formatDateTime(stamped)}</p>
+                      )}
 
                       {rev.photos && rev.photos.length > 0 && (
                         <div className="mt-3 flex flex-wrap gap-2">

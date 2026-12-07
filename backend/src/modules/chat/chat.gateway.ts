@@ -13,6 +13,7 @@ import { ConfigService } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
 import { ChatService } from './chat.service';
 import { readTokenClaims, textField } from '../auth/utils/token.util';
+import { RedisService } from '../../shared/redis/redis.service';
 
 interface AuthenticatedSocket extends Socket {
   user?: {
@@ -55,6 +56,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private readonly chatService: ChatService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly redisService: RedisService,
   ) {}
 
   /**
@@ -68,57 +70,65 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
         (bearer ? bearer.replace(/^Bearer\s+/i, '') : undefined) ||
         textField(client.handshake.query, 'token');
 
-      const tenantId =
-        textField(client.handshake.auth, 'tenantId') ||
-        textField(client.handshake.headers, 'x-tenant-id') ||
-        textField(client.handshake.query, 'tenantId');
 
-      client.tenantId = tenantId;
 
       if (token) {
         try {
           const secret =
             this.configService.get<string>('jwt.accessSecret') ||
-            this.configService.get<string>('app.jwtSecret') ||
-            'jwt-secret';
+            this.configService.get<string>('app.jwtSecret');
+          if (!secret) { client.disconnect(); return; }
           const payload = readTokenClaims(
             await this.jwtService.verifyAsync(token, { secret }),
           );
-          const role =
-            payload.role === 'OWNER' ||
-            payload.role === 'STAFF' ||
-            payload.role === 'CUSTOMER'
-              ? payload.role
-              : 'CUSTOMER';
+          const userId = payload.sub || payload.id;
+          const tenantId = payload.tenantId;
+          if (!tenantId || !userId) { client.disconnect(); return; }
+
+          // Honour logout / session revocation exactly like the HTTP JWT strategy
+          const rawClaims = this.jwtService.decode<{ iat?: number; sid?: string }>(token) || {};
+          const logoutTime = await this.redisService.get(`user_logout:${userId}`);
+          if (
+            logoutTime &&
+            typeof rawClaims.iat === 'number' &&
+            rawClaims.iat * 1000 < parseInt(logoutTime, 10)
+          ) { client.disconnect(); return; }
+          if (rawClaims.sid && (await this.redisService.get(`session_revoked:${rawClaims.sid}`))) {
+            client.disconnect(); return;
+          }
+
+          // Role and tenant come from verified DB membership, not token claims
+          const identity = await this.chatService.resolveSocketIdentity(userId, tenantId);
+          if (!identity) { client.disconnect(); return; }
           client.user = {
-            id: payload.sub || payload.id,
-            email: payload.email,
-            name: payload.name,
-            role,
-            tenantId: payload.tenantId || tenantId,
+            id: userId,
+            email: identity.email || payload.email,
+            name: identity.name || payload.name,
+            role: identity.role,
+            tenantId,
           };
+          client.tenantId = tenantId;
           this.logger.log(
             `Authenticated client connected: ${client.user?.name} (${client.id})`,
           );
 
           if (client.user?.role === 'OWNER' || client.user?.role === 'STAFF') {
-            await client.join('admins');
+            await client.join(`admins_${client.tenantId}`);
             this.logger.log(
               `Staff/Owner client joined admins room: ${client.id}`,
             );
             // Broadcast live support presence to all storefront visitors
-            client.broadcast.emit('presence_status', {
+            client.to(`tenant_${client.tenantId}`).emit('presence_status', {
               role: 'OWNER',
               isOnline: true,
             });
           }
         } catch {
-          this.logger.warn(
-            `Guest or expired token client connected: ${client.id}`,
-          );
+          client.disconnect();
+          return;
         }
       } else {
-        this.logger.log(`Guest customer connected: ${client.id}`);
+        client.disconnect(); return;
       }
 
       if (client.tenantId) {
@@ -145,10 +155,10 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
       // If staff/owner disconnected, check if any admin sockets remain in /chat namespace
       if (client.user?.role === 'OWNER' || client.user?.role === 'STAFF') {
-        const adminRoom = client.nsp?.adapter?.rooms?.get('admins');
+        const adminRoom = client.nsp?.adapter?.rooms?.get(`admins_${client.tenantId}`);
         const hasAdminsLeft = adminRoom ? adminRoom.size > 0 : false;
         if (!hasAdminsLeft) {
-          client.broadcast.emit('presence_status', {
+          client.to(`tenant_${client.tenantId}`).emit('presence_status', {
             role: 'OWNER',
             isOnline: false,
           });
@@ -170,11 +180,24 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() data: { conversationId: string },
   ) {
-    if (!data?.conversationId) {
+    if (!data?.conversationId || typeof data.conversationId !== 'string') {
       return { success: false, message: 'conversationId is required' };
+    }
+    if (!client.user?.id || !client.tenantId) {
+      return { success: false, message: 'Not authenticated' };
     }
 
     const roomName = `chat_${data.conversationId}`;
+    try {
+      await this.chatService.authorizeConversation(
+        data.conversationId,
+        client.tenantId,
+        client.user.role ?? 'CUSTOMER',
+        client.user.id,
+      );
+    } catch {
+      return { success: false, message: 'Conversation not found' };
+    }
     await client.join(roomName);
     client.activeConversationId = data.conversationId;
 
@@ -202,7 +225,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     // If customer joined, notify admins so conversation inbox reflects online status
     if (clientRole === 'CUSTOMER') {
-      client.to('admins').emit('presence_status', {
+      client.to(`admins_${client.tenantId}`).emit('presence_status', {
         conversationId: data.conversationId,
         userId: client.user?.id || client.id,
         name: client.user?.name || 'Customer',
@@ -214,7 +237,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     // Check if other party is online
     let isOtherPartyOnline = this.roomPresence.get(roomName)!.size > 1;
     if (clientRole === 'CUSTOMER') {
-      const adminRoom = client.nsp?.adapter?.rooms?.get('admins');
+      const adminRoom = client.nsp?.adapter?.rooms?.get(`admins_${client.tenantId}`);
       isOtherPartyOnline =
         isOtherPartyOnline || (adminRoom ? adminRoom.size > 0 : false);
     }
@@ -235,7 +258,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() data: { conversationId: string },
   ) {
-    if (!data?.conversationId) return;
+    if (!data?.conversationId || !client.rooms.has(`chat_${data.conversationId}`)) return;
     const roomName = `chat_${data.conversationId}`;
     await client.leave(roomName);
 
@@ -257,7 +280,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     });
 
     if (clientRole === 'CUSTOMER') {
-      client.to('admins').emit('presence_status', {
+      client.to(`admins_${client.tenantId}`).emit('presence_status', {
         conversationId: data.conversationId,
         userId: client.user?.id || client.id,
         name: client.user?.name || 'Customer',
@@ -326,12 +349,12 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   /**
    * Broadcast message to conversation room and admins
    */
-  broadcastMessage(conversationId: string, messagePayload: unknown) {
+  broadcastMessage(conversationId: string, messagePayload: { tenantId: string }) {
     if (!this.server) return;
     const roomName = `chat_${conversationId}`;
     this.server.to(roomName).emit('new_message', messagePayload);
     this.server.to(roomName).emit('receive_message', messagePayload);
-    this.server.to('admins').emit('new_message', messagePayload);
+    this.server.to(`admins_${messagePayload.tenantId}`).emit('new_message', messagePayload);
   }
 
   /**
@@ -342,7 +365,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() data: { conversationId: string },
   ) {
-    if (!data?.conversationId) return;
+    if (!data?.conversationId || !client.rooms.has(`chat_${data.conversationId}`)) return;
     const roomName = `chat_${data.conversationId}`;
     client.to(roomName).emit('user_typing', {
       userId: client.user?.id || client.id,
@@ -358,7 +381,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() data: { conversationId: string },
   ) {
-    if (!data?.conversationId) return;
+    if (!data?.conversationId || !client.rooms.has(`chat_${data.conversationId}`)) return;
     const roomName = `chat_${data.conversationId}`;
     client.to(roomName).emit('user_typing', {
       userId: client.user?.id || client.id,
@@ -377,7 +400,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() data: { conversationId: string },
   ) {
-    if (!data?.conversationId) return { isOnline: false };
+    if (!data?.conversationId || !client.rooms.has(`chat_${data.conversationId}`)) return { isOnline: false };
     const roomName = `chat_${data.conversationId}`;
     const presenceSet = this.roomPresence.get(roomName);
     const clientRole = client.user?.role || 'CUSTOMER';
@@ -391,6 +414,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       try {
         const conv = await this.chatService.getConversationCustomer(
           data.conversationId,
+          client.tenantId,
         );
         if (conv) {
           const tenantId = client.tenantId || 'global';
@@ -419,7 +443,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return { isOnline: false };
     } else {
       // Customer is checking if Store Support is online
-      const adminRoom = client.nsp?.adapter?.rooms?.get('admins');
+      const adminRoom = client.nsp?.adapter?.rooms?.get(`admins_${client.tenantId}`);
       const hasOnlineAdmin = adminRoom ? adminRoom.size > 0 : false;
       const inRoom = presenceSet ? presenceSet.size > 1 : false;
       return { isOnline: hasOnlineAdmin || inRoom };
@@ -447,7 +471,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     tenantMap.get(userId)!.socketIds.add(client.id);
 
     // this.server is already the /chat namespace (see @WebSocketGateway namespace)
-    this.server.to(`tenant_${tenantId}`).emit('tenant_presence', {
+    this.server.to(`admins_${tenantId}`).emit('tenant_presence', {
       userId,
       role,
       name,
@@ -467,7 +491,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
         if (entry.socketIds.size === 0) {
           tenantMap.delete(userId);
-          this.server.to(`tenant_${tenantId}`).emit('tenant_presence', {
+          this.server.to(`admins_${tenantId}`).emit('tenant_presence', {
             userId,
             role: entry.role,
             name: entry.name,
@@ -489,7 +513,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
           isOnline: false,
         });
         if ((client.user?.role || 'CUSTOMER') === 'CUSTOMER') {
-          client.to('admins').emit('presence_status', {
+          client.to(`admins_${client.tenantId}`).emit('presence_status', {
             conversationId: client.activeConversationId,
             userId,
             role: 'CUSTOMER',

@@ -195,6 +195,12 @@ export interface BackendOrder {
 
 // Helper to transform backend order response to frontend Order interface
 export function mapBackendOrderToFrontend(item: BackendOrder): Order {
+  const toIsoDate = (value?: string) => {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  };
+
   return {
     id: item.id,
     number: item.number || '',
@@ -202,7 +208,7 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
     customerName: item.customerName || '',
     email: item.email || '',
     phone: item.phone || '',
-    createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString(),
+    createdAt: toIsoDate(item.createdAt),
     items: (item.items || []).map((i) => ({
       productId: i.productId || '',
       variantId: i.variantId || '',
@@ -221,10 +227,11 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
     total: Number(item.total) || 0,
     refunded: Number(item.refunded) || 0,
     couponCode: item.couponCode || undefined,
-    paymentMethod: (item.paymentMethod?.toLowerCase() || 'cod') as PaymentMethod,
-    paymentStatus: (item.paymentStatus?.toLowerCase() || 'pending') as PaymentStatus,
-    status: (item.status?.toLowerCase() || 'confirmed') as OrderStatus,
-    fulfillmentStatus: (item.fulfillmentStatus?.toLowerCase() || 'unfulfilled') as FulfillmentStatus,
+    paymentMethod: (item.paymentMethod?.toLowerCase() || 'unknown') as PaymentMethod,
+    paymentStatus: (item.paymentStatus?.toLowerCase() || 'unknown') as PaymentStatus,
+    status: (item.status?.toLowerCase() || 'unknown') as OrderStatus,
+    fulfillmentStatus:
+      (item.fulfillmentStatus?.toLowerCase() || 'unknown') as FulfillmentStatus,
     shippingAddress: item.shippingAddress
       ? {
           id: item.shippingAddress.id || `addr-${item.id}`,
@@ -236,11 +243,11 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
           district: item.shippingAddress.district || '',
         }
       : { id: `addr-${item.id}`, label: 'Delivery Address', name: '', phone: '', line1: '', area: '', district: '' },
-    shippingMethod: item.shippingMethod || 'standard',
+    shippingMethod: item.shippingMethod || '',
     courier: item.courier || undefined,
     tracking: item.trackingNumber || undefined,
     timeline: (item.timeline || []).map((t) => ({
-      at: t.createdAt ? new Date(t.createdAt).toISOString() : new Date().toISOString(),
+      at: toIsoDate(t.createdAt),
       label: t.label || '',
       by: t.by || undefined,
       note: t.note || undefined,
@@ -259,20 +266,20 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
       }
       return {
         id: a.id || '',
-        method: (a.method?.toLowerCase() || 'cod') as PaymentMethod,
+        method: (a.method?.toLowerCase() || 'unknown') as PaymentMethod,
         amount: Number(a.amount) || 0,
         status: (a.status?.toLowerCase() || 'pending') as PaymentStatus,
         ref: a.gatewayRef || '',
         senderPhone,
         transactionId,
-        at: a.createdAt ? new Date(a.createdAt).toISOString() : new Date().toISOString(),
+        at: toIsoDate(a.createdAt),
       };
     }),
     notes: (item.notes || []).map((n) => ({
       text: n.text || '',
       internal: !!n.internal,
       by: n.by || '',
-      at: n.createdAt ? new Date(n.createdAt).toISOString() : new Date().toISOString(),
+      at: toIsoDate(n.createdAt),
     })),
     channel: (item.channel?.toLowerCase() === 'manual' ? 'manual' : 'online') as 'online' | 'manual',
     codCollected: !!item.codCollected,

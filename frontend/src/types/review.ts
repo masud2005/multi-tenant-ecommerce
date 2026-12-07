@@ -3,6 +3,8 @@ export type ReviewStatus =
   | 'PENDING'
   | 'HIDDEN'
   | 'REJECTED'
+  | 'UNKNOWN'
+  | 'unknown'
   | 'published'
   | 'pending'
   | 'hidden'

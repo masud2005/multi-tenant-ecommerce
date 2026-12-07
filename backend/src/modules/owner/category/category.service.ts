@@ -321,7 +321,7 @@ export class CategoryService {
   }
 
   // Get all categories for a tenant (with fallback for public storefront)
-  async findAll(tenantId?: string) {
+  async findAll(tenantId?: string, storefront = false) {
     let targetTenantId = tenantId;
     if (!targetTenantId) {
       const defaultTenant = await this.prisma.tenant.findFirst({
@@ -339,6 +339,7 @@ export class CategoryService {
       where: {
         tenantId: targetTenantId,
         deletedAt: null,
+        ...(storefront ? { isActive: true } : {}),
       },
       include: {
         parent: {
@@ -349,7 +350,7 @@ export class CategoryService {
           },
         },
         children: {
-          where: { deletedAt: null },
+          where: { deletedAt: null, ...(storefront ? { isActive: true } : {}) },
           include: {
             _count: {
               select: { products: true },
@@ -371,7 +372,7 @@ export class CategoryService {
   }
 
   // Get single category details by ID or Slug
-  async findOne(idOrSlug: string, tenantId?: string) {
+  async findOne(idOrSlug: string, tenantId?: string, storefront = false) {
     let targetTenantId = tenantId;
     if (!targetTenantId) {
       const defaultTenant = await this.prisma.tenant.findFirst({
@@ -390,6 +391,7 @@ export class CategoryService {
         OR: [{ id: idOrSlug }, { slug: idOrSlug }],
         tenantId: targetTenantId,
         deletedAt: null,
+        ...(storefront ? { isActive: true } : {}),
       },
       include: {
         parent: {
@@ -400,7 +402,7 @@ export class CategoryService {
           },
         },
         children: {
-          where: { deletedAt: null },
+          where: { deletedAt: null, ...(storefront ? { isActive: true } : {}) },
           orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
         },
         _count: {

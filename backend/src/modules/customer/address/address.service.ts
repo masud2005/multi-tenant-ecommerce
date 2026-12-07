@@ -113,7 +113,7 @@ export class AddressService {
     dto: CreateAddressDto,
     tenantId?: string,
   ) {
-    const targetTenantId = await this.resolveTenantId(dto.tenantId || tenantId);
+    const targetTenantId = await this.resolveTenantId(tenantId || dto.tenantId);
     const customerProfileId = await this.resolveCustomerId(
       userId,
       targetTenantId,
@@ -192,7 +192,7 @@ export class AddressService {
     dto: UpdateAddressDto,
     tenantId?: string,
   ) {
-    const targetTenantId = await this.resolveTenantId(dto.tenantId || tenantId);
+    const targetTenantId = await this.resolveTenantId(tenantId || dto.tenantId);
     const customerProfileId = await this.resolveCustomerId(
       userId,
       targetTenantId,

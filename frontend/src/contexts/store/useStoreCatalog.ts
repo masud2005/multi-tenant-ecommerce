@@ -12,7 +12,7 @@ import {
   type CollectionResponseData,
 } from '@/services';
 
-export function useStoreCatalog() {
+export function useStoreCatalog(storefront: boolean) {
   const [isStoreLoading, setIsStoreLoading] = useState(true);
   const [isProductsLoading, setIsProductsLoading] = useState(true);
   const [isCategoriesLoading, setIsCategoriesLoading] = useState(true);
@@ -31,7 +31,7 @@ export function useStoreCatalog() {
       // 1. Fetch Categories independently so it displays as soon as ready
       const fetchCategories = async () => {
         try {
-          const catRes = await categoryService.getCategories();
+          const catRes = await categoryService.getCategories(storefront);
           if (!isMounted) return;
 
           if (catRes && catRes.data && Array.isArray(catRes.data) && catRes.data.length > 0) {
@@ -65,7 +65,7 @@ export function useStoreCatalog() {
       // 2. Fetch Products independently
       const fetchProducts = async () => {
         try {
-          const prodRes = await productService.getProducts();
+          const prodRes = await productService.getProducts(undefined, storefront);
           if (!isMounted) return;
 
           if (prodRes && Array.isArray(prodRes) && prodRes.length > 0) {
@@ -81,7 +81,7 @@ export function useStoreCatalog() {
       // 3. Fetch Collections independently
       const fetchCollections = async () => {
         try {
-          const colRes = await collectionService.getCollections();
+          const colRes = await collectionService.getCollections(storefront);
           if (!isMounted) return;
 
           if (colRes && colRes.data && Array.isArray(colRes.data) && colRes.data.length > 0) {
@@ -129,7 +129,7 @@ export function useStoreCatalog() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [storefront]);
 
   const saveProduct = useCallback((p: Product) => {
     setProducts((prev) =>

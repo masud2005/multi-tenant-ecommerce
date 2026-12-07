@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CustomerService } from './customer.service';
@@ -20,6 +21,10 @@ import {
   type AuthUser,
 } from '../../../common/decorators/current-user.decorator';
 
+import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
+
+@UseGuards(JwtAuthGuard, TenantRbacGuard)
 @ApiTags('(Owner) Customers')
 @Controller('owner/customers')
 export class CustomerController {

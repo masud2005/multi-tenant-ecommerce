@@ -23,6 +23,7 @@ model Tenant {
   socials Json?
 
   // Store-wide Settings & Policies
+  landingConfig       Json?
   settings            Json?
   announcement        String?
   announcementEnabled Boolean @default(false)

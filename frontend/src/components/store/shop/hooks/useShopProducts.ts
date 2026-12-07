@@ -10,7 +10,6 @@ import { productPrice, productStock } from '@/utils/pricing';
 import { collectionService } from '@/services/collection-service';
 import { brandService } from '@/services/brand-service';
 import { categoryService } from '@/services/category-service';
-import { images } from '@/data/images';
 import { analyticsService } from '@/services/analytics-service';
 import type { CollectionItem } from '@/types/collection';
 import type { BrandItem } from '@/types/brand';
@@ -65,14 +64,14 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
   useEffect(() => {
     if (mode === 'category' && slug) {
       categoryService
-        .getCategoryBySlugOrId(slug)
+        .getCategoryBySlugOrId(slug, true)
         .then((res) => {
           if (res?.data) {
             const d = res.data;
             setDbCategory({
               key: d.slug || d.id,
               name: d.name,
-              image: d.image || images.kurta,
+              image: d.image || '',
               blurb: d.description || '',
               subcategories: (d.children || []).map((ch) => ch.name),
               seoTitle: d.seoTitle || undefined,
@@ -85,7 +84,7 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
 
     if (mode === 'collection' && slug) {
       collectionService
-        .getCollectionBySlugOrId(slug)
+        .getCollectionBySlugOrId(slug, true)
         .then((res) => {
           if (res?.data) {
             const d = res.data;
@@ -93,7 +92,7 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
               slug: d.slug,
               name: d.name,
               description: d.description || '',
-              image: d.image || images.hero,
+              image: d.image || '',
               type: d.type?.toLowerCase() === 'rule' ? 'rule' : 'manual',
               ruleDetails: d.rule && typeof d.rule === 'object' ? d.rule : undefined,
               rule:
@@ -112,7 +111,7 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
 
     if (mode === 'brand' && slug) {
       brandService
-        .getBrandBySlugOrId(slug)
+        .getBrandBySlugOrId(slug, true)
         .then((res) => {
           if (res?.data) {
             const d = res.data;

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
+import { getCookie, setCookie } from '@/utils/cookies';
 
 export function CookieBanner() {
   const [visible, setVisible] = useState(false);
@@ -14,7 +15,7 @@ export function CookieBanner() {
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const consent = localStorage.getItem('tanti.cookies');
+      const consent = getCookie('store_consent');
       if (!consent) {
         setVisible(true);
       }
@@ -23,7 +24,7 @@ export function CookieBanner() {
 
   const save = (value: string) => {
     try {
-      localStorage.setItem('tanti.cookies', value);
+      setCookie('store_consent', value, 180);
     } catch {}
     setVisible(false);
   };

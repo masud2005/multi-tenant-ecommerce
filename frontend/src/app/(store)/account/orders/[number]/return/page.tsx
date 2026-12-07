@@ -332,7 +332,7 @@ export default function ReturnRequestWizardPage({ params }: ReturnWizardPageProp
                     <div className="flex-1 text-sm">
                       <p className="font-semibold text-ink">{i.title}</p>
                       <p className="text-xs text-ink-muted mt-0.5">
-                        {[i.color, i.size].filter(Boolean).join(' / ') || 'Standard'} · Qty{' '}
+                        {[i.color, i.size].filter(Boolean).join(' / ') || '—'} · Qty{' '}
                         {i.qty} · {formatBDT(i.price)}
                       </p>
                     </div>
