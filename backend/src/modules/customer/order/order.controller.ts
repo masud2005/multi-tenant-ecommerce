@@ -81,7 +81,11 @@ export class OrderController {
   @Post('track')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  track(@Body('number') number: string, @Body('phone') phone: string, @Headers('x-tenant-id') tenantId: string) {
+  track(
+    @Body('number') number: string,
+    @Body('phone') phone: string,
+    @Headers('x-tenant-id') tenantId: string,
+  ) {
     return this.orderService.track(number, phone, tenantId);
   }
 

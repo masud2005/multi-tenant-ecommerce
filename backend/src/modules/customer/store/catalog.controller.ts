@@ -33,7 +33,11 @@ export class CatalogController {
   @Get('products')
   @Header('Cache-Control', 'no-store')
   listProducts(@Req() request: StoreRequest, @Query() query: QueryProductDto) {
-    return this.products.findAll({ ...query, limit: Math.min(query.limit || 50, 100) }, this.tenant(request), true);
+    return this.products.findAll(
+      { ...query, limit: Math.min(query.limit || 50, 100) },
+      this.tenant(request),
+      true,
+    );
   }
 
   @Get('products/:slug')

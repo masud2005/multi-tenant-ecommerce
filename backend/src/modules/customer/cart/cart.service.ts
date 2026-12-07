@@ -16,10 +16,7 @@ export class CartService {
   /**
    * Helper to dynamically resolve target tenant for customer or guest
    */
-  private async resolveTenantId(
-    tenantId?: string,
-    customerId?: string,
-  ): Promise<string> {
+  private resolveTenantId(tenantId?: string): string {
     if (!tenantId) throw new NotFoundException('Store context required');
     return tenantId;
   }
@@ -102,10 +99,18 @@ export class CartService {
       tenantId,
     );
     if (!customerProfileId) {
-      if (!sessionToken || !/^[0-9a-f-]{36}$/i.test(sessionToken)) throw new BadRequestException('Guest cart session required');
-      const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } });
-      const settings = tenant?.settings as { flags?: { guest?: boolean }; guestCheckout?: boolean } | null;
-      if ((settings?.flags?.guest ?? settings?.guestCheckout) !== true) throw new BadRequestException('Please sign in to shop');
+      if (!sessionToken || !/^[0-9a-f-]{36}$/i.test(sessionToken))
+        throw new BadRequestException('Guest cart session required');
+      const tenant = await this.prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { settings: true },
+      });
+      const settings = tenant?.settings as {
+        flags?: { guest?: boolean };
+        guestCheckout?: boolean;
+      } | null;
+      if ((settings?.flags?.guest ?? settings?.guestCheckout) !== true)
+        throw new BadRequestException('Please sign in to shop');
     }
     let cart = null;
 
@@ -156,10 +161,7 @@ export class CartService {
     customerId?: string,
     sessionTokenHeader?: string,
   ) {
-    const targetTenantId = await this.resolveTenantId(
-      query?.tenantId,
-      customerId,
-    );
+    const targetTenantId = this.resolveTenantId(query?.tenantId);
     const activeSessionToken = query?.sessionToken || sessionTokenHeader;
 
     // কার্ট নিশ্চিত করা (না থাকলে তৈরি হবে)
@@ -273,10 +275,7 @@ export class CartService {
     customerId?: string,
     sessionTokenHeader?: string,
   ) {
-    const targetTenantId = await this.resolveTenantId(
-      dto?.tenantId,
-      customerId,
-    );
+    const targetTenantId = this.resolveTenantId(dto?.tenantId);
 
     const activeSessionToken = dto.sessionToken || sessionTokenHeader;
 
@@ -376,10 +375,7 @@ export class CartService {
     customerId?: string,
     sessionTokenHeader?: string,
   ) {
-    const targetTenantId = await this.resolveTenantId(
-      dto?.tenantId,
-      customerId,
-    );
+    const targetTenantId = this.resolveTenantId(dto?.tenantId);
 
     const activeSessionToken = dto.sessionToken || sessionTokenHeader;
 
@@ -480,7 +476,7 @@ export class CartService {
     sessionTokenHeader?: string,
     tenantId?: string,
   ) {
-    const targetTenantId = await this.resolveTenantId(tenantId, customerId);
+    const targetTenantId = this.resolveTenantId(tenantId);
 
     const cart = await this.getOrCreateCart(
       targetTenantId,

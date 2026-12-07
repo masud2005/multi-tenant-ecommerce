@@ -44,7 +44,11 @@ export class ChatService {
   /**
    * Upload a chat attachment (image or small file) to cloud storage
    */
-  async uploadAttachment(file: Express.Multer.File, tenantId?: string, userId?: string) {
+  async uploadAttachment(
+    file: Express.Multer.File,
+    tenantId?: string,
+    userId?: string,
+  ) {
     if (!file) {
       throw new BadRequestException('File is required');
     }
@@ -68,7 +72,7 @@ export class ChatService {
       );
     }
 
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const upload = await this.storageService.uploadFile(file, {
       folder: `tenants/${resolvedTenantId}/chat/${userId}`,
       resourceType: file.mimetype === 'application/pdf' ? 'raw' : 'image',
@@ -96,14 +100,19 @@ export class ChatService {
   async deleteAttachment(
     publicIdOrUrl: string,
     resourceType?: 'image' | 'raw' | 'video',
-    tenantId?: string, userId?: string,
+    tenantId?: string,
+    userId?: string,
   ) {
     if (!publicIdOrUrl?.trim()) {
       throw new BadRequestException('publicIdOrUrl is required');
     }
 
     const id = this.storageService.extractPublicId(publicIdOrUrl.trim());
-    if (!tenantId || !userId || !id.startsWith(`tenants/${tenantId}/chat/${userId}/`)) {
+    if (
+      !tenantId ||
+      !userId ||
+      !id.startsWith(`tenants/${tenantId}/chat/${userId}/`)
+    ) {
       throw new NotFoundException('Attachment not found');
     }
     const inferred =
@@ -117,7 +126,7 @@ export class ChatService {
   }
 
   // Helper to resolve active tenant ID
-  private async resolveTenantId(tenantId?: string): Promise<string> {
+  private resolveTenantId(tenantId?: string): string {
     if (!tenantId) throw new NotFoundException('Store context is required');
     return tenantId;
   }
@@ -125,10 +134,20 @@ export class ChatService {
   /**
    * 🔒 Save Message: Encrypts message text with AES-256-CBC and persists to database
    */
-  async authorizeConversation(id: string, tenantId: string | undefined, role: string, userId?: string) {
-    if (!tenantId || (role === 'CUSTOMER' && !userId)) throw new NotFoundException('Conversation not found');
+  async authorizeConversation(
+    id: string,
+    tenantId: string | undefined,
+    role: string,
+    userId?: string,
+  ) {
+    if (!tenantId || (role === 'CUSTOMER' && !userId))
+      throw new NotFoundException('Conversation not found');
     const conversation = await this.prisma.conversation.findFirst({
-      where: { id, tenantId, ...(role === 'CUSTOMER' ? { customer: { userId } } : {}) },
+      where: {
+        id,
+        tenantId,
+        ...(role === 'CUSTOMER' ? { customer: { userId } } : {}),
+      },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
     return conversation;
@@ -140,14 +159,19 @@ export class ChatService {
     sender: { id?: string; name: string; role: 'CUSTOMER' | 'OWNER' | 'STAFF' },
     tenantId?: string,
   ) {
-    const conversation = await this.authorizeConversation(conversationId, tenantId, sender.role, sender.id);
+    const conversation = await this.authorizeConversation(
+      conversationId,
+      tenantId,
+      sender.role,
+      sender.id,
+    );
 
     if (!conversation) {
       throw new NotFoundException('Conversation not found');
     }
 
     const resolvedTenantId =
-      conversation.tenantId || (await this.resolveTenantId(tenantId));
+      conversation.tenantId || this.resolveTenantId(tenantId);
     const senderRole = sender.role;
     const senderName =
       dto.senderName ||
@@ -236,7 +260,12 @@ export class ChatService {
     tenantId?: string,
     userId?: string,
   ) {
-    await this.authorizeConversation(conversationId, tenantId, viewerRole, userId);
+    await this.authorizeConversation(
+      conversationId,
+      tenantId,
+      viewerRole,
+      userId,
+    );
     if (!tenantId) throw new NotFoundException('Store context is required');
     const conversation = await this.prisma.conversation.findFirst({
       where: { id: conversationId, tenantId },
@@ -336,13 +365,18 @@ export class ChatService {
     user?: AuthUser,
     tenantHeader?: string,
   ) {
-    const resolvedTenantId = await this.resolveTenantId(
+    const resolvedTenantId = this.resolveTenantId(
       tenantHeader || user?.tenantId,
     );
 
     if (!user?.id) throw new BadRequestException('Chat user required');
     if (dto.conversationId) {
-      const existing = await this.authorizeConversation(dto.conversationId, resolvedTenantId, 'CUSTOMER', user.id);
+      const existing = await this.authorizeConversation(
+        dto.conversationId,
+        resolvedTenantId,
+        'CUSTOMER',
+        user.id,
+      );
       return ResponseHelper.success(existing, 'Conversation session resumed');
     }
 
@@ -356,7 +390,8 @@ export class ChatService {
 
     const email =
       dto.customerEmail || customerProfile?.email || user?.email || null;
-    if (!customerProfile) throw new BadRequestException('Customer profile required');
+    if (!customerProfile)
+      throw new BadRequestException('Customer profile required');
 
     // 3. Find existing active conversation for this customer
     let existingActive = null;
@@ -419,7 +454,7 @@ export class ChatService {
    * 🏢 Get Owner conversations list with decrypted last message previews & pagination
    */
   async getOwnerConversations(query: ConversationQueryDto, tenantId?: string) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
     const { status, search, page = 1, limit = 20 } = query;
     const skip = (page - 1) * limit;
 
@@ -523,7 +558,12 @@ export class ChatService {
     tenantId?: string,
     userId?: string,
   ) {
-    await this.authorizeConversation(conversationId, tenantId, viewerRole, userId);
+    await this.authorizeConversation(
+      conversationId,
+      tenantId,
+      viewerRole,
+      userId,
+    );
     if (!tenantId) throw new NotFoundException('Store context is required');
     const conversation = await this.prisma.conversation.findFirst({
       where: { id: conversationId, tenantId },
@@ -639,7 +679,11 @@ export class ChatService {
   async resolveSocketIdentity(
     userId: string,
     tenantId: string,
-  ): Promise<{ role: 'OWNER' | 'STAFF' | 'CUSTOMER'; name?: string; email?: string } | null> {
+  ): Promise<{
+    role: 'OWNER' | 'STAFF' | 'CUSTOMER';
+    name?: string;
+    email?: string;
+  } | null> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, role: true, status: true, name: true, email: true },
@@ -652,7 +696,11 @@ export class ChatService {
         select: { id: true, isActive: true },
       });
       if (!profile || profile.isActive === false) return null;
-      return { role: 'CUSTOMER', name: user.name ?? undefined, email: user.email ?? undefined };
+      return {
+        role: 'CUSTOMER',
+        name: user.name ?? undefined,
+        email: user.email ?? undefined,
+      };
     }
 
     const membership = await this.prisma.tenantMember.findUnique({
@@ -663,10 +711,18 @@ export class ChatService {
       membership && membership.status === 'active' && !membership.deletedAt;
     if (user.role === 'OWNER' || (activeMember && membership?.isOwner)) {
       if (user.role !== 'OWNER' && !activeMember) return null;
-      return { role: 'OWNER', name: user.name ?? undefined, email: user.email ?? undefined };
+      return {
+        role: 'OWNER',
+        name: user.name ?? undefined,
+        email: user.email ?? undefined,
+      };
     }
     if (activeMember) {
-      return { role: 'STAFF', name: user.name ?? undefined, email: user.email ?? undefined };
+      return {
+        role: 'STAFF',
+        name: user.name ?? undefined,
+        email: user.email ?? undefined,
+      };
     }
     return null;
   }

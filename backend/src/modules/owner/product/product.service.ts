@@ -899,7 +899,9 @@ export class ProductService {
           orderBy: { order: 'asc' },
         },
         variants: {
-          where: storefront ? { deletedAt: null, enabled: true } : { deletedAt: null },
+          where: storefront
+            ? { deletedAt: null, enabled: true }
+            : { deletedAt: null },
           orderBy: { createdAt: 'asc' },
         },
         collections: {
@@ -914,7 +916,9 @@ export class ProductService {
           },
         },
         reviews: {
-          where: storefront ? { status: 'PUBLISHED', deletedAt: null } : undefined,
+          where: storefront
+            ? { status: 'PUBLISHED', deletedAt: null }
+            : undefined,
           take: 10,
           orderBy: { createdAt: 'desc' },
         },

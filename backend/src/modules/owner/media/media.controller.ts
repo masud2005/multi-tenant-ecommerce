@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -11,10 +10,11 @@ import {
   Post,
   Query,
   UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -28,19 +28,17 @@ import { QueryMediaDto } from './dto/query-media.dto';
 import { CreateMediaDto } from './dto/create-media.dto';
 import { UpdateMediaDto } from './dto/update-media.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../../common/guards/roles.guard';
-import { Roles } from '../../../common/decorators/roles.decorator';
+import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
+import { RbacPermission } from '../../../common/decorators/rbac.decorator';
 import {
   CurrentUser,
   type AuthUser,
 } from '../../../common/decorators/current-user.decorator';
-import { UserRole } from '../../../../prisma/generated/client';
 
 @ApiTags('(Owner) Media Library')
 @Controller('owner/media')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(UserRole.OWNER)
+@UseGuards(JwtAuthGuard, TenantRbacGuard)
 export class MediaController {
   constructor(private readonly mediaService: MediaService) {}
 
@@ -55,14 +53,13 @@ export class MediaController {
   })
   async getMedia(
     @Query() query: QueryMediaDto,
-    @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
+    @CurrentUser() user: AuthUser,
   ) {
-    const tenantId = tenantHeader || user?.tenantId;
-    return this.mediaService.getMedia(query, tenantId);
+    return this.mediaService.getMedia(query, user.tenantId);
   }
 
   @Post('upload')
+  @RbacPermission('media', 'create')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(FileInterceptor('file'))
   @ApiConsumes('multipart/form-data')
@@ -87,51 +84,73 @@ export class MediaController {
   @ApiResponse({ status: 201, description: 'Image uploaded successfully' })
   async uploadMediaFile(
     @UploadedFile() file: Express.Multer.File,
-    @Body('alt') alt?: string,
-    @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
+    @Body('alt') alt: string | undefined,
+    @CurrentUser() user: AuthUser,
   ) {
-    const tenantId = tenantHeader || user?.tenantId;
-    return this.mediaService.uploadMediaFile(file, alt, tenantId);
+    return this.mediaService.uploadMediaFile(file, alt, user.tenantId);
+  }
+
+  @Post('upload/bulk')
+  @RbacPermission('media', 'create')
+  @HttpCode(HttpStatus.CREATED)
+  @UseInterceptors(FilesInterceptor('files', 20))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        files: {
+          type: 'array',
+          items: { type: 'string', format: 'binary' },
+          description: 'Up to 20 image files (PNG, JPG, WebP, AVIF, GIF · max 5MB each)',
+        },
+      },
+      required: ['files'],
+    },
+  })
+  @ApiOperation({ summary: 'Bulk upload multiple image files to Cloudinary media library' })
+  @ApiResponse({ status: 201, description: 'Images processed' })
+  async uploadMediaFilesBulk(
+    @UploadedFiles() files: Express.Multer.File[],
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.mediaService.uploadMediaFilesBulk(files, user.tenantId);
   }
 
   @Post()
+  @RbacPermission('media', 'create')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Save new media asset record' })
   @ApiResponse({ status: 201, description: 'Media asset created successfully' })
   async createMedia(
     @Body() dto: CreateMediaDto,
-    @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
+    @CurrentUser() user: AuthUser,
   ) {
-    const tenantId = tenantHeader || user?.tenantId;
-    return this.mediaService.createMedia(dto, tenantId);
+    return this.mediaService.createMedia(dto, user.tenantId);
   }
 
   @Patch(':id')
+  @RbacPermission('media', 'update')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Update media asset alt text or title' })
   @ApiResponse({ status: 200, description: 'Media asset updated successfully' })
   async updateMedia(
     @Param('id') id: string,
     @Body() dto: UpdateMediaDto,
-    @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
+    @CurrentUser() user: AuthUser,
   ) {
-    const tenantId = tenantHeader || user?.tenantId;
-    return this.mediaService.updateMedia(id, dto, tenantId);
+    return this.mediaService.updateMedia(id, dto, user.tenantId);
   }
 
   @Delete(':id')
+  @RbacPermission('media', 'delete')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete media asset from library' })
   @ApiResponse({ status: 200, description: 'Media asset deleted successfully' })
   async deleteMedia(
     @Param('id') id: string,
-    @CurrentUser() user?: AuthUser,
-    @Headers('x-tenant-id') tenantHeader?: string,
+    @CurrentUser() user: AuthUser,
   ) {
-    const tenantId = tenantHeader || user?.tenantId;
-    return this.mediaService.deleteMedia(id, tenantId);
+    return this.mediaService.deleteMedia(id, user.tenantId);
   }
 }
