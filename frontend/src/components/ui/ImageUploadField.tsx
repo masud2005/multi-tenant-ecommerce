@@ -3,15 +3,16 @@
 
 import { asApiError } from '@/lib/api-error';
 import React, { useRef, useState } from 'react';
-import { ImagePlus, Loader2, Trash2, UploadCloud } from 'lucide-react';
+import { FolderOpen, ImagePlus, Loader2, Trash2, UploadCloud } from 'lucide-react';
 import { toast } from 'sonner';
 import { mediaService } from '@/services/media-service';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/button';
+import { MediaPickerModal } from '@/components/dashboard/admin/media/MediaPickerModal';
 import { cn } from '@/utils/cn';
 
 const ACCEPT = 'image/png,image/jpeg,image/webp,image/avif,image/gif';
-const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_BYTES = 15 * 1024 * 1024;
 
 export interface ImageUploadFieldProps {
   value: string;
@@ -32,7 +33,7 @@ export function ImageUploadField({
   alt = '',
   onAltChange,
   label = 'Image',
-  hint = 'PNG, JPG, WebP or AVIF · max 5MB',
+  hint = 'PNG, JPG, WebP or AVIF · max 15MB',
   aspectClassName = 'aspect-[16/7]',
   disabled = false,
   showAlt = true,
@@ -41,6 +42,7 @@ export function ImageUploadField({
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const uploadFile = async (file: File) => {
     if (!file.type.startsWith('image/')) {
@@ -48,7 +50,7 @@ export function ImageUploadField({
       return;
     }
     if (file.size > MAX_BYTES) {
-      toast.error('Image must be under 5MB');
+      toast.error('Image must be under 15MB');
       return;
     }
 
@@ -81,19 +83,32 @@ export function ImageUploadField({
     <div className={cn('space-y-3', className)}>
       <div className="flex items-center justify-between gap-3">
         <label className="block text-xs font-medium text-ink">{label}</label>
-        {value ? (
+        <div className="flex items-center gap-1.5">
           <Button
             type="button"
             size="sm"
-            variant="ghost"
+            variant="secondary"
             disabled={disabled || uploading}
-            onClick={() => onChange('')}
-            className="h-7 text-xs text-danger hover:text-danger"
+            onClick={() => setPickerOpen(true)}
+            className="h-7 text-xs cursor-pointer"
           >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden />
-            Remove
+            <FolderOpen className="h-3.5 w-3.5 mr-1" aria-hidden />
+            Media Library
           </Button>
-        ) : null}
+          {value ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={disabled || uploading}
+              onClick={() => onChange('')}
+              className="h-7 text-xs text-danger hover:text-danger"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden />
+              Remove
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <input
@@ -192,6 +207,18 @@ export function ImageUploadField({
           disabled={disabled || uploading}
         />
       ) : null}
+
+      <MediaPickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        selectedUrls={value ? [value] : []}
+        onSelect={(urls) => {
+          if (urls[0]) {
+            onChange(urls[0]);
+            toast.success('Image selected from Media Library');
+          }
+        }}
+      />
     </div>
   );
 }

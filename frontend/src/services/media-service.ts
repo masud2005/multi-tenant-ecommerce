@@ -38,6 +38,14 @@ export interface MediaResponseData {
   };
 }
 
+export interface BulkMediaUploadResult {
+  uploaded: MediaAsset[];
+  failed: Array<{ name: string; reason: string }>;
+  totalReceived: number;
+  uploadedCount: number;
+  failedCount: number;
+}
+
 export const mediaService = {
   // List media assets
   async getMedia(params?: QueryMediaParams): Promise<ApiResponse<MediaResponseData>> {
@@ -72,6 +80,20 @@ export const mediaService = {
     }
     return await apiClient.post<ApiResponse<MediaAsset>>(
       '/owner/media/upload',
+      formData,
+    );
+  },
+
+  // Bulk upload multiple image files to Cloudinary and register in media library
+  async uploadFilesBulk(
+    files: File[],
+  ): Promise<ApiResponse<BulkMediaUploadResult>> {
+    const formData = new FormData();
+    files.forEach((file) => {
+      formData.append('files', file);
+    });
+    return await apiClient.post<ApiResponse<BulkMediaUploadResult>>(
+      '/owner/media/upload/bulk',
       formData,
     );
   },

@@ -11,6 +11,14 @@ import type { UserInfo } from '@/types/user';
 
 import { useTenant } from '@/contexts/TenantContext';
 import { useAdmin } from '@/contexts/AdminContext';
+import { apiClient, type ApiResponse } from '@/services/api-client';
+
+interface SidebarCounts {
+  orders: number;
+  returns: number;
+  reviews: number;
+  support: number;
+}
 
 interface DashboardSidebarContentProps {
   navItems: NavItem[];
@@ -26,6 +34,55 @@ export function DashboardSidebarContent({
   const pathname = usePathname();
   const { tenant } = useTenant();
   const { can, user: contextUser } = useAdmin();
+  const [sidebarCounts, setSidebarCounts] = React.useState<SidebarCounts>({
+    orders: 0,
+    returns: 0,
+    reviews: 0,
+    support: 0,
+  });
+
+  React.useEffect(() => {
+    let active = true;
+    const loadCounts = async () => {
+      try {
+        const res = await apiClient.get<ApiResponse<SidebarCounts>>(
+          '/owner/analytics/sidebar-counts'
+        );
+        if (active && res?.data) {
+          setSidebarCounts({
+            orders: Number(res.data.orders) || 0,
+            returns: Number(res.data.returns) || 0,
+            reviews: Number(res.data.reviews) || 0,
+            support: Number(res.data.support) || 0,
+          });
+        }
+      } catch {
+        // Non-blocking: hide badges if counts cannot be loaded
+      }
+    };
+
+    void loadCounts();
+    const timer = window.setInterval(() => {
+      void loadCounts();
+    }, 60_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [pathname]);
+
+  const resolveBadge = (
+    href: string,
+    staticBadge?: string | number
+  ): string | number | undefined => {
+    if (href.endsWith('/orders')) return sidebarCounts.orders > 0 ? sidebarCounts.orders : undefined;
+    if (href.endsWith('/returns')) return sidebarCounts.returns > 0 ? sidebarCounts.returns : undefined;
+    if (href.endsWith('/reviews')) return sidebarCounts.reviews > 0 ? sidebarCounts.reviews : undefined;
+    if (href.endsWith('/messages')) return sidebarCounts.support > 0 ? sidebarCounts.support : undefined;
+    if (typeof staticBadge === 'number') return staticBadge > 0 ? staticBadge : undefined;
+    return staticBadge || undefined;
+  };
 
   const activeUser = contextUser || propUser;
   const isStaffMember = Boolean(
@@ -139,6 +196,7 @@ export function DashboardSidebarContent({
                 const isActive = isExactActive;
                 const expanded = Boolean(item.children) && (isExactActive || isChildActive);
                 const isParentActive = isActive && !isChildActive;
+                const liveBadge = resolveBadge(item.href, item.badge);
 
                 return (
                   <li key={item.href}>
@@ -166,7 +224,7 @@ export function DashboardSidebarContent({
                         aria-hidden="true"
                       />
                       <span className="flex-1 truncate">{item.title}</span>
-                      {item.badge !== undefined && (
+                      {liveBadge !== undefined && (
                         <span
                           className={cn(
                             'rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums leading-none transition-colors',
@@ -175,7 +233,7 @@ export function DashboardSidebarContent({
                               : 'bg-subtle text-ink-muted group-hover:bg-line group-hover:text-ink'
                           )}
                         >
-                          {item.badge}
+                          {liveBadge}
                         </span>
                       )}
                     </Link>

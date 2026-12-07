@@ -12,7 +12,7 @@ import { CreateMediaDto } from './dto/create-media.dto';
 import { UpdateMediaDto } from './dto/update-media.dto';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_BULK_FILES = 20;
 const BULK_UPLOAD_CONCURRENCY = 4;
 const ALLOWED_IMAGE_TYPES = new Set([
@@ -38,7 +38,8 @@ function parseSizeToKb(sizeStr: string | null | undefined): number {
 }
 
 function formatStorageKb(totalKb: number): string {
-  if (totalKb >= 1024 * 1024) return `${(totalKb / (1024 * 1024)).toFixed(2)} GB`;
+  if (totalKb >= 1024 * 1024)
+    return `${(totalKb / (1024 * 1024)).toFixed(2)} GB`;
   if (totalKb >= 1024) return `${(totalKb / 1024).toFixed(1)} MB`;
   return `${Math.round(totalKb)} KB`;
 }
@@ -89,34 +90,38 @@ export class MediaService {
     const limit = query.limit && query.limit > 0 ? query.limit : 30;
     const skip = (page - 1) * limit;
 
-    const [assets, total, allCount, noAltCount, unusedCount, allSizes] = await Promise.all([
-      this.prisma.mediaAsset.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.mediaAsset.count({ where }),
-      this.prisma.mediaAsset.count({ where: { tenantId: targetTenantId } }),
-      this.prisma.mediaAsset.count({
-        where: {
-          tenantId: targetTenantId,
-          OR: [{ alt: null }, { alt: '' }],
-        },
-      }),
-      this.prisma.mediaAsset.count({
-        where: {
-          tenantId: targetTenantId,
-          usedIn: 0,
-        },
-      }),
-      this.prisma.mediaAsset.findMany({
-        where: { tenantId: targetTenantId },
-        select: { size: true },
-      }),
-    ]);
+    const [assets, total, allCount, noAltCount, unusedCount, allSizes] =
+      await Promise.all([
+        this.prisma.mediaAsset.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+        }),
+        this.prisma.mediaAsset.count({ where }),
+        this.prisma.mediaAsset.count({ where: { tenantId: targetTenantId } }),
+        this.prisma.mediaAsset.count({
+          where: {
+            tenantId: targetTenantId,
+            OR: [{ alt: null }, { alt: '' }],
+          },
+        }),
+        this.prisma.mediaAsset.count({
+          where: {
+            tenantId: targetTenantId,
+            usedIn: 0,
+          },
+        }),
+        this.prisma.mediaAsset.findMany({
+          where: { tenantId: targetTenantId },
+          select: { size: true },
+        }),
+      ]);
 
-    const totalKb = allSizes.reduce((sum, item) => sum + parseSizeToKb(item.size), 0);
+    const totalKb = allSizes.reduce(
+      (sum, item) => sum + parseSizeToKb(item.size),
+      0,
+    );
     const limitKb = 10 * 1024 * 1024; // 10 GB
     const storagePercent = Math.min(100, Math.round((totalKb / limitKb) * 100));
 
@@ -180,7 +185,7 @@ export class MediaService {
       );
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      throw new BadRequestException('Image must be under 5MB');
+      throw new BadRequestException('Image must be under 15MB');
     }
 
     const targetTenantId = await this.resolveTenantId(tenantId);
@@ -263,7 +268,9 @@ export class MediaService {
       throw new NotFoundException('Store tenant context not found');
     }
 
-    const uploaded: Awaited<ReturnType<typeof this.prisma.mediaAsset.create>>[] = [];
+    const uploaded: Awaited<
+      ReturnType<typeof this.prisma.mediaAsset.create>
+    >[] = [];
     const failed: Array<{ name: string; reason: string }> = [];
 
     const uploadOne = async (file: Express.Multer.File, idx: number) => {
@@ -278,7 +285,7 @@ export class MediaService {
       if (file.size > MAX_UPLOAD_BYTES) {
         failed.push({
           name: displayName,
-          reason: 'Image must be under 5MB',
+          reason: 'Image must be under 15MB',
         });
         return;
       }
@@ -322,8 +329,7 @@ export class MediaService {
         if (uploadedUrl) {
           await this.storageService.deleteFile(uploadedUrl).catch(() => {});
         }
-        const reason =
-          error instanceof Error ? error.message : 'Upload failed';
+        const reason = error instanceof Error ? error.message : 'Upload failed';
         failed.push({ name: displayName, reason });
       }
     };
@@ -331,7 +337,9 @@ export class MediaService {
     // Bounded concurrency to avoid overwhelming Cloudinary or DB connections
     for (let i = 0; i < files.length; i += BULK_UPLOAD_CONCURRENCY) {
       const chunk = files.slice(i, i + BULK_UPLOAD_CONCURRENCY);
-      await Promise.all(chunk.map((file, offset) => uploadOne(file, i + offset)));
+      await Promise.all(
+        chunk.map((file, offset) => uploadOne(file, i + offset)),
+      );
     }
 
     if (uploaded.length === 0) {

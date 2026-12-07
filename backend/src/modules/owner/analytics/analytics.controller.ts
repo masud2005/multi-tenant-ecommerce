@@ -88,4 +88,18 @@ export class AnalyticsController {
     const tenantId = tenantHeader || user?.tenantId;
     return this.analyticsService.getTopSearches(tenantId);
   }
+
+  // 4. Get live sidebar badge counts (actionable orders, open returns, pending reviews, unread support)
+  @Get('sidebar-counts')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Get real-time actionable badge counts for admin sidebar',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Sidebar badge counts retrieved successfully',
+  })
+  async getSidebarCounts(@CurrentUser() user: AuthUser) {
+    return this.analyticsService.getSidebarCounts(user.tenantId);
+  }
 }

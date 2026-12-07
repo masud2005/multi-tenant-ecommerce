@@ -8,15 +8,14 @@ import { toast } from 'sonner';
 import {
   Copy,
   ExternalLink,
-  ImagePlus,
   X,
   Plus,
   Loader2,
-  Upload,
-  Link as LinkIcon,
   UploadCloud,
   Trash2,
+  FolderOpen,
 } from 'lucide-react';
+import { MediaPickerModal } from '@/components/dashboard/admin/media/MediaPickerModal';
 import { useStore } from '@/contexts/StoreContext';
 import { useTenant } from '@/contexts/TenantContext';
 import { useAdmin } from '@/contexts/AdminContext';
@@ -195,9 +194,8 @@ export function ProductEditor({ id }: { id?: string }) {
   const readOnly = !can('products', existing ? 'update' : 'create');
 
   // Media Manager States & Handlers
-  const [imageMode, setImageMode] = useState<'upload' | 'url'>('upload');
-  const [inputImageUrl, setInputImageUrl] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const set = (patch: Partial<Product>) => {
@@ -210,8 +208,8 @@ export function ProductEditor({ id }: { id?: string }) {
       toast.error('Please choose a valid image file (PNG, JPG, WEBP, AVIF)');
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error('Image size must be less than 5MB');
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('Image size must be less than 15MB');
       return;
     }
     const reader = new FileReader();
@@ -223,25 +221,6 @@ export function ProductEditor({ id }: { id?: string }) {
       }
     };
     reader.readAsDataURL(file);
-  };
-
-  const handleAddUrlImage = () => {
-    const trimmed = inputImageUrl.trim();
-    if (!trimmed) {
-      toast.error('Please enter a valid image URL');
-      return;
-    }
-    if (
-      !trimmed.startsWith('http://') &&
-      !trimmed.startsWith('https://') &&
-      !trimmed.startsWith('/')
-    ) {
-      toast.error('Image URL must start with http:// or https://');
-      return;
-    }
-    set({ images: [...p.images, trimmed] });
-    setInputImageUrl('');
-    toast.success('Image URL added to gallery');
   };
 
   const handleSetCover = (index: number) => {
@@ -611,140 +590,82 @@ export function ProductEditor({ id }: { id?: string }) {
                 </p>
               </div>
 
-              {/* Mode Switcher Tabs */}
-              <div className="inline-flex rounded-lg border border-line bg-canvas/60 p-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setImageMode('upload')}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-all cursor-pointer ${
-                    imageMode === 'upload'
-                      ? 'bg-ink text-canvas shadow-xs'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Upload</span>
-                </button>
+              {/* Media Library Picker Action */}
+              <button
+                type="button"
+                onClick={() => setMediaPickerOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas/60 px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-all cursor-pointer shrink-0"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-clay" />
+                <span>Choose from Media Library</span>
+              </button>
+            </div>
 
-                <button
-                  type="button"
-                  onClick={() => setImageMode('url')}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-all cursor-pointer ${
-                    imageMode === 'url'
-                      ? 'bg-ink text-canvas shadow-xs'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  <LinkIcon className="h-3.5 w-3.5" />
-                  <span>Image URL</span>
-                </button>
+            {/* Direct Upload Dropzone */}
+            <div className="space-y-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/avif"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    Array.from(e.target.files).forEach((file) => handleFileUpload(file));
+                    e.target.value = '';
+                  }
+                }}
+              />
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    Array.from(e.dataTransfer.files).forEach((file) => handleFileUpload(file));
+                  }
+                }}
+                onClick={() => fileInputRef.current?.click()}
+                className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition-all cursor-pointer select-none ${
+                  isDragging
+                    ? 'border-clay bg-clay/10 scale-[0.99]'
+                    : 'border-line-strong hover:border-ink hover:bg-subtle/30 bg-canvas/20'
+                }`}
+              >
+                <div className="flex h-11 w-11 items-center justify-center rounded-full bg-surface shadow-xs border border-line text-ink">
+                  <UploadCloud className="h-5 w-5 text-clay" />
+                </div>
+                <p className="mt-3 text-xs font-semibold text-ink">
+                  Click to browse or drag and drop product images here
+                </p>
+                <p className="mt-1 text-xs text-ink-muted">
+                  Supports PNG, JPG, WebP, AVIF up to 15MB (Multiple photos supported)
+                </p>
               </div>
             </div>
 
-            {/* 1. UPLOAD TAB */}
-            {imageMode === 'upload' && (
-              <div className="space-y-3">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/avif"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      Array.from(e.target.files).forEach((file) => handleFileUpload(file));
-                      e.target.value = '';
-                    }
-                  }}
-                />
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDragging(false);
-                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                      Array.from(e.dataTransfer.files).forEach((file) => handleFileUpload(file));
-                    }
-                  }}
-                  onClick={() => fileInputRef.current?.click()}
-                  className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition-all cursor-pointer select-none ${
-                    isDragging
-                      ? 'border-clay bg-clay/10 scale-[0.99]'
-                      : 'border-line-strong hover:border-ink hover:bg-subtle/30 bg-canvas/20'
-                  }`}
-                >
-                  <div className="flex h-11 w-11 items-center justify-center rounded-full bg-surface shadow-xs border border-line text-ink">
-                    <UploadCloud className="h-5 w-5 text-clay" />
-                  </div>
-                  <p className="mt-3 text-xs font-semibold text-ink">
-                    Click to browse or drag and drop product images here
-                  </p>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    Supports PNG, JPG, WebP, AVIF up to 5MB (Multiple photos supported)
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* 2. DIRECT IMAGE URL TAB */}
-            {imageMode === 'url' && (
-              <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row gap-4 items-start rounded-xl border border-line bg-canvas/20 p-4">
-                  {/* URL Preview */}
-                  <div className="relative aspect-[3/4] w-28 shrink-0 overflow-hidden rounded-lg border border-line bg-subtle">
-                    {inputImageUrl.trim() ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={inputImageUrl.trim()}
-                        alt="Preview"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full flex-col items-center justify-center gap-1 text-ink-muted">
-                        <ImagePlus className="h-5 w-5" aria-hidden />
-                        <span className="text-[10px]">No image selected</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex-1 w-full space-y-2">
-                    <label className="block text-xs font-semibold text-ink">
-                      Direct Image URL
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        placeholder="https://images.unsplash.com/... or public image link"
-                        value={inputImageUrl}
-                        onChange={(e) => setInputImageUrl(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddUrlImage();
-                          }
-                        }}
-                        className="h-9 flex-1 rounded-md border border-line bg-surface px-3 text-xs text-ink placeholder:text-ink-muted focus:border-clay focus:outline-none focus:ring-1 focus:ring-clay/30"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddUrlImage}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3 py-1.5 text-xs font-medium text-canvas hover:bg-ink/90 cursor-pointer shadow-xs shrink-0"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>Add Image</span>
-                      </button>
-                    </div>
-                    <p className="text-xs text-ink-muted">
-                      Paste any public image link and click &quot;Add Image&quot; to include it in the gallery.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
+            <MediaPickerModal
+              open={mediaPickerOpen}
+              onClose={() => setMediaPickerOpen(false)}
+              multiple
+              selectedUrls={p.images}
+              title="Select product images from Media Library"
+              onSelect={(urls) => {
+                const uniqueNew = urls.filter((u) => !p.images.includes(u));
+                if (uniqueNew.length > 0) {
+                  set({ images: [...p.images, ...uniqueNew] });
+                  toast.success(
+                    uniqueNew.length === 1
+                      ? '1 image added from Media Library'
+                      : `${uniqueNew.length} images added from Media Library`,
+                  );
+                }
+              }}
+            />
 
             {/* GALLERY IMAGES GRID */}
             {p.images.length > 0 && (

@@ -123,8 +123,8 @@ export function TenantProvider({
               : false,
           authPage: parseAuthPage(raw.settings?.authPage),
           modules: raw.modules
-            ? { ...fallbackTenant.modules, ...raw.modules, ecommerce: raw.modules.ecommerce === true }
-            : fallbackTenant.modules,
+            ? { ...fallbackTenant.modules, ...raw.modules, ecommerce: raw.modules.ecommerce !== false }
+            : { ...fallbackTenant.modules, ecommerce: true },
           contact: {
             email: raw.contact?.email || '',
             phone: raw.contact?.phone || '',

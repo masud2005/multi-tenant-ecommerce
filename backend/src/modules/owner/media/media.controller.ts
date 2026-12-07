@@ -51,10 +51,7 @@ export class MediaController {
     status: 200,
     description: 'Media assets retrieved successfully',
   })
-  async getMedia(
-    @Query() query: QueryMediaDto,
-    @CurrentUser() user: AuthUser,
-  ) {
+  async getMedia(@Query() query: QueryMediaDto, @CurrentUser() user: AuthUser) {
     return this.mediaService.getMedia(query, user.tenantId);
   }
 
@@ -70,7 +67,7 @@ export class MediaController {
         file: {
           type: 'string',
           format: 'binary',
-          description: 'Image file (PNG, JPG, WebP, AVIF, GIF · max 5MB)',
+          description: 'Image file (PNG, JPG, WebP, AVIF, GIF · max 15MB)',
         },
         alt: {
           type: 'string',
@@ -102,13 +99,16 @@ export class MediaController {
         files: {
           type: 'array',
           items: { type: 'string', format: 'binary' },
-          description: 'Up to 20 image files (PNG, JPG, WebP, AVIF, GIF · max 5MB each)',
+          description:
+            'Up to 20 image files (PNG, JPG, WebP, AVIF, GIF · max 15MB each)',
         },
       },
       required: ['files'],
     },
   })
-  @ApiOperation({ summary: 'Bulk upload multiple image files to Cloudinary media library' })
+  @ApiOperation({
+    summary: 'Bulk upload multiple image files to Cloudinary media library',
+  })
   @ApiResponse({ status: 201, description: 'Images processed' })
   async uploadMediaFilesBulk(
     @UploadedFiles() files: Express.Multer.File[],
@@ -147,10 +147,7 @@ export class MediaController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete media asset from library' })
   @ApiResponse({ status: 200, description: 'Media asset deleted successfully' })
-  async deleteMedia(
-    @Param('id') id: string,
-    @CurrentUser() user: AuthUser,
-  ) {
+  async deleteMedia(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.mediaService.deleteMedia(id, user.tenantId);
   }
 }

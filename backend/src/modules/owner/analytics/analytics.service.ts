@@ -756,4 +756,68 @@ export class AnalyticsService {
 
     return ResponseHelper.success({ term: cleanTerm }, 'Search query recorded');
   }
+
+  // 5. Real-time actionable badge counts for admin sidebar
+  async getSidebarCounts(tenantId?: string) {
+    if (!tenantId) {
+      return ResponseHelper.success(
+        { orders: 0, returns: 0, reviews: 0, support: 0 },
+        'Sidebar counts retrieved successfully',
+      );
+    }
+
+    const [orders, returns, reviews, unreadChats, openTickets] =
+      await Promise.all([
+        this.prisma.order.count({
+          where: {
+            tenantId,
+            deletedAt: null,
+            status: {
+              in: [
+                OrderStatus.PENDING_PAYMENT,
+                OrderStatus.CONFIRMED,
+                OrderStatus.PROCESSING,
+              ],
+            },
+          },
+        }),
+        this.prisma.returnRequest.count({
+          where: {
+            tenantId,
+            status: {
+              in: ['REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED'],
+            },
+          },
+        }),
+        this.prisma.review.count({
+          where: {
+            tenantId,
+            deletedAt: null,
+            status: 'PENDING',
+          },
+        }),
+        this.prisma.conversation.count({
+          where: {
+            tenantId,
+            unreadByOwner: { gt: 0 },
+          },
+        }),
+        this.prisma.supportTicket.count({
+          where: {
+            tenantId,
+            status: 'open',
+          },
+        }),
+      ]);
+
+    return ResponseHelper.success(
+      {
+        orders,
+        returns,
+        reviews,
+        support: unreadChats + openTickets,
+      },
+      'Sidebar counts retrieved successfully',
+    );
+  }
 }

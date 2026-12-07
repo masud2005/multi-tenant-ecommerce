@@ -77,6 +77,13 @@ export class SessionService {
     oldRefreshToken: string,
     payload: Record<string, unknown>,
   ) {
+    const session = await this.prisma.authSession.findFirst({
+      where: { id: sessionId, userId },
+    });
+    if (session?.revokedAt) {
+      throw new UnauthorizedException('Session has been revoked');
+    }
+
     const stored = await this.redisService.get(
       `refresh_token:session:${sessionId}`,
     );
@@ -84,8 +91,13 @@ export class SessionService {
       `refresh_token_prev:session:${sessionId}`,
     );
 
-    if (!stored || (stored !== oldRefreshToken && prev !== oldRefreshToken)) {
-      // Backward-compatible: legacy single-token key
+    if (stored) {
+      // Normal path: enforce strict rotation against Redis with 30s multi-tab grace window
+      if (stored !== oldRefreshToken && prev !== oldRefreshToken) {
+        throw new UnauthorizedException('Invalid or expired refresh token');
+      }
+    } else if (!session) {
+      // Redis key missing AND no DB session record: check legacy key before rejecting
       const legacy = await this.redisService.get(`refresh_token:${userId}`);
       const legacyPrev = await this.redisService.get(
         `refresh_token_prev:${userId}`,
@@ -97,13 +109,8 @@ export class SessionService {
         throw new UnauthorizedException('Invalid or expired refresh token');
       }
     }
-
-    const session = await this.prisma.authSession.findFirst({
-      where: { id: sessionId, userId, revokedAt: null },
-    });
-    if (!session && stored) {
-      throw new UnauthorizedException('Session has been revoked');
-    }
+    // If Redis key was evicted/restarted but DB session is active (revokedAt === null)
+    // and JWT signature/exp already passed verification, allow rotation and re-hydrate Redis.
 
     const tokenPayload = { ...payload, sid: sessionId };
     const { accessToken, refreshToken } = generateTokens(
@@ -116,7 +123,7 @@ export class SessionService {
     await this.redisService.set(
       `refresh_token_prev:session:${sessionId}`,
       oldRefreshToken,
-      15,
+      30,
     );
     await this.redisService.set(
       `refresh_token:session:${sessionId}`,
