@@ -34,15 +34,31 @@ export default function AccountAddressesPage() {
 
   // Save new or updated address to store
   const handleSave = async (saved: Address) => {
-    await saveAddress(saved);
-    setIsModalOpen(false);
-    toast.success('Address saved');
+    try {
+      await saveAddress(saved);
+      setIsModalOpen(false);
+      toast.success('Address saved');
+    } catch {
+      toast.error('Could not save address.');
+    }
   };
 
   // Delete confirmed address
-  const handleDelete = (addrId: string) => {
-    deleteAddress(addrId);
-    toast.success('Address deleted');
+  const handleDelete = async (addrId: string) => {
+    try {
+      await deleteAddress(addrId);
+      toast.success('Address deleted');
+    } catch {
+      toast.error('Could not delete address.');
+    }
+  };
+
+  const handleSetDefault = async (id: string) => {
+    try {
+      await setDefaultAddress(id);
+    } catch {
+      toast.error('Could not update the default address.');
+    }
   };
 
   return (
@@ -71,7 +87,7 @@ export default function AccountAddressesPage() {
               address={address}
               onEdit={handleEdit}
               onDelete={setConfirmDeleteAddress}
-              onSetDefault={setDefaultAddress}
+              onSetDefault={handleSetDefault}
             />
           ))}
         </ul>

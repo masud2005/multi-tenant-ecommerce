@@ -44,11 +44,12 @@ export class ChatService {
   /**
    * Upload a chat attachment (image or small file) to cloud storage
    */
-  async uploadAttachment(file: Express.Multer.File, tenantId?: string) {
+  async uploadAttachment(file: Express.Multer.File, tenantId?: string, userId?: string) {
     if (!file) {
       throw new BadRequestException('File is required');
     }
 
+    if (!userId) throw new BadRequestException('Chat user required');
     const maxBytes = 5 * 1024 * 1024;
     if (file.size > maxBytes) {
       throw new BadRequestException('File must be under 5 MB');
@@ -69,7 +70,7 @@ export class ChatService {
 
     const resolvedTenantId = await this.resolveTenantId(tenantId);
     const upload = await this.storageService.uploadFile(file, {
-      folder: `tenants/${resolvedTenantId}/chat`,
+      folder: `tenants/${resolvedTenantId}/chat/${userId}`,
       resourceType: file.mimetype === 'application/pdf' ? 'raw' : 'image',
       tags: ['chat', resolvedTenantId],
     });
@@ -95,11 +96,16 @@ export class ChatService {
   async deleteAttachment(
     publicIdOrUrl: string,
     resourceType?: 'image' | 'raw' | 'video',
+    tenantId?: string, userId?: string,
   ) {
     if (!publicIdOrUrl?.trim()) {
       throw new BadRequestException('publicIdOrUrl is required');
     }
 
+    const id = this.storageService.extractPublicId(publicIdOrUrl.trim());
+    if (!tenantId || !userId || !id.startsWith(`tenants/${tenantId}/chat/${userId}/`)) {
+      throw new NotFoundException('Attachment not found');
+    }
     const inferred =
       resourceType ||
       this.storageService.inferResourceType(publicIdOrUrl) ||
@@ -112,37 +118,29 @@ export class ChatService {
 
   // Helper to resolve active tenant ID
   private async resolveTenantId(tenantId?: string): Promise<string> {
-    if (tenantId && tenantId.length > 10) {
-      const exists = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-      });
-      if (exists) return exists.id;
-    }
-
-    const defaultTenant = await this.prisma.tenant.findFirst({
-      where: { deletedAt: null },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    if (!defaultTenant) {
-      throw new NotFoundException('Active store tenant not found');
-    }
-
-    return defaultTenant.id;
+    if (!tenantId) throw new NotFoundException('Store context is required');
+    return tenantId;
   }
 
   /**
    * 🔒 Save Message: Encrypts message text with AES-256-CBC and persists to database
    */
+  async authorizeConversation(id: string, tenantId: string | undefined, role: string, userId?: string) {
+    if (!tenantId || (role === 'CUSTOMER' && !userId)) throw new NotFoundException('Conversation not found');
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id, tenantId, ...(role === 'CUSTOMER' ? { customer: { userId } } : {}) },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    return conversation;
+  }
+
   async saveMessage(
     conversationId: string,
     dto: SendMessageDto,
     sender: { id?: string; name: string; role: 'CUSTOMER' | 'OWNER' | 'STAFF' },
     tenantId?: string,
   ) {
-    const conversation = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
-    });
+    const conversation = await this.authorizeConversation(conversationId, tenantId, sender.role, sender.id);
 
     if (!conversation) {
       throw new NotFoundException('Conversation not found');
@@ -150,7 +148,7 @@ export class ChatService {
 
     const resolvedTenantId =
       conversation.tenantId || (await this.resolveTenantId(tenantId));
-    const senderRole = dto.senderRole || sender.role;
+    const senderRole = sender.role;
     const senderName =
       dto.senderName ||
       sender.name ||
@@ -235,11 +233,13 @@ export class ChatService {
   async getChatHistory(
     conversationId: string,
     viewerRole: 'OWNER' | 'CUSTOMER' = 'OWNER',
-    _tenantId?: string,
+    tenantId?: string,
+    userId?: string,
   ) {
-    void _tenantId;
-    const conversation = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
+    await this.authorizeConversation(conversationId, tenantId, viewerRole, userId);
+    if (!tenantId) throw new NotFoundException('Store context is required');
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: conversationId, tenantId },
       include: {
         messages: {
           orderBy: { createdAt: 'asc' },
@@ -340,14 +340,10 @@ export class ChatService {
       tenantHeader || user?.tenantId,
     );
 
-    // 1. Check if conversationId was supplied and exists
+    if (!user?.id) throw new BadRequestException('Chat user required');
     if (dto.conversationId) {
-      const existing = await this.prisma.conversation.findFirst({
-        where: { id: dto.conversationId, tenantId: resolvedTenantId },
-      });
-      if (existing) {
-        return ResponseHelper.success(existing, 'Conversation session resumed');
-      }
+      const existing = await this.authorizeConversation(dto.conversationId, resolvedTenantId, 'CUSTOMER', user.id);
+      return ResponseHelper.success(existing, 'Conversation session resumed');
     }
 
     // 2. Try to find customer profile
@@ -360,16 +356,7 @@ export class ChatService {
 
     const email =
       dto.customerEmail || customerProfile?.email || user?.email || null;
-    if (!customerProfile && email) {
-      customerProfile = await this.prisma.customerProfile.findUnique({
-        where: {
-          tenantId_email: {
-            tenantId: resolvedTenantId,
-            email,
-          },
-        },
-      });
-    }
+    if (!customerProfile) throw new BadRequestException('Customer profile required');
 
     // 3. Find existing active conversation for this customer
     let existingActive = null;
@@ -378,15 +365,6 @@ export class ChatService {
         where: {
           tenantId: resolvedTenantId,
           customerId: customerProfile.id,
-          status: 'active',
-        },
-        orderBy: { lastMessageAt: 'desc' },
-      });
-    } else if (email) {
-      existingActive = await this.prisma.conversation.findFirst({
-        where: {
-          tenantId: resolvedTenantId,
-          customerEmail: email,
           status: 'active',
         },
         orderBy: { lastMessageAt: 'desc' },
@@ -542,11 +520,13 @@ export class ChatService {
   async markAsRead(
     conversationId: string,
     viewerRole: 'OWNER' | 'CUSTOMER',
-    _tenantId?: string,
+    tenantId?: string,
+    userId?: string,
   ) {
-    void _tenantId;
-    const conversation = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
+    await this.authorizeConversation(conversationId, tenantId, viewerRole, userId);
+    if (!tenantId) throw new NotFoundException('Store context is required');
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: conversationId, tenantId },
     });
 
     if (!conversation) {
@@ -586,11 +566,11 @@ export class ChatService {
   async updateStatus(
     conversationId: string,
     status: string,
-    _tenantId?: string,
+    tenantId?: string,
   ) {
-    void _tenantId;
-    const conversation = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
+    if (!tenantId) throw new NotFoundException('Store context is required');
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: conversationId, tenantId },
     });
 
     if (!conversation) {
@@ -652,12 +632,53 @@ export class ChatService {
   }
 
   /**
+   * Resolve the socket identity from the database instead of trusting the
+   * role claim inside the token. Returns null when the user has no verified
+   * relationship with the tenant.
+   */
+  async resolveSocketIdentity(
+    userId: string,
+    tenantId: string,
+  ): Promise<{ role: 'OWNER' | 'STAFF' | 'CUSTOMER'; name?: string; email?: string } | null> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true, status: true, name: true, email: true },
+    });
+    if (!user || user.status !== 'ACTIVE') return null;
+
+    if (user.role === 'CUSTOMER') {
+      const profile = await this.prisma.customerProfile.findFirst({
+        where: { userId, tenantId, deletedAt: null },
+        select: { id: true, isActive: true },
+      });
+      if (!profile || profile.isActive === false) return null;
+      return { role: 'CUSTOMER', name: user.name ?? undefined, email: user.email ?? undefined };
+    }
+
+    const membership = await this.prisma.tenantMember.findUnique({
+      where: { tenantId_userId: { tenantId, userId } },
+      select: { isOwner: true, status: true, deletedAt: true },
+    });
+    const activeMember =
+      membership && membership.status === 'active' && !membership.deletedAt;
+    if (user.role === 'OWNER' || (activeMember && membership?.isOwner)) {
+      if (user.role !== 'OWNER' && !activeMember) return null;
+      return { role: 'OWNER', name: user.name ?? undefined, email: user.email ?? undefined };
+    }
+    if (activeMember) {
+      return { role: 'STAFF', name: user.name ?? undefined, email: user.email ?? undefined };
+    }
+    return null;
+  }
+
+  /**
    * Helper to fetch conversation customer identifiers for presence tracking
    */
-  async getConversationCustomer(conversationId: string) {
+  async getConversationCustomer(conversationId: string, tenantId?: string) {
+    if (!tenantId) return null;
     try {
-      return await this.prisma.conversation.findUnique({
-        where: { id: conversationId },
+      return await this.prisma.conversation.findFirst({
+        where: { id: conversationId, tenantId },
         select: { customerId: true, customerEmail: true },
       });
     } catch {

@@ -7,7 +7,6 @@ import {
   HeartIcon,
   Share2Icon,
   TruckIcon,
-  RotateCcwIcon,
   BellIcon,
   MinusIcon,
   PlusIcon,
@@ -33,6 +32,8 @@ import { Input } from '@/components/ui/Input';
 import { available, discountPercent, variantPrice } from '@/utils/pricing';
 import { formatBDT } from '@/utils/format';
 import { cn } from '@/lib/utils';
+import { productService, storeService } from '@/services';
+import type { Product } from '@/types/commerce';
 
 function ProductDetailSkeleton() {
   return (
@@ -82,9 +83,33 @@ export function ProductDetailView({ slug }: { slug: string }) {
   const { shipping, tenant } = useTenant();
   const storeName = tenant.name?.trim() || '';
 
-  const product = products.find(
+  const listProduct = products.find(
     (p) => p.slug === slug && p.status === 'published'
   );
+  const [fetchedProduct, setFetchedProduct] = useState<Product | null>(null);
+  const [isFetchingDirect, setIsFetchingDirect] = useState(false);
+
+  useEffect(() => {
+    if (listProduct || isProductsLoading) return;
+    let active = true;
+    setIsFetchingDirect(true);
+    productService
+      .getPublicProductBySlug(slug)
+      .then((found) => {
+        if (active) setFetchedProduct(found ?? null);
+      })
+      .catch(() => {
+        if (active) setFetchedProduct(null);
+      })
+      .finally(() => {
+        if (active) setIsFetchingDirect(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, listProduct, isProductsLoading]);
+
+  const product = listProduct ?? (fetchedProduct?.slug === slug ? fetchedProduct : undefined);
 
   useEffect(() => {
     if (product?.title && typeof document !== 'undefined') {
@@ -100,7 +125,8 @@ export function ProductDetailView({ slug }: { slug: string }) {
   const [guideOpen, setGuideOpen] = useState(false);
   const [alertOpen, setAlertOpen] = useState<null | 'stock' | 'price'>(null);
   const [alertContact, setAlertContact] = useState('');
-  const [district, setDistrict] = useState('Dhaka');
+  const [alertSubmitting, setAlertSubmitting] = useState(false);
+  const [district, setDistrict] = useState('');
   const [openSection, setOpenSection] = useState<string | null>('details');
 
   // Auto-initialize color & size on load
@@ -186,8 +212,8 @@ export function ProductDetailView({ slug }: { slug: string }) {
     }
   };
 
-  // Wait for catalog fetch — empty products on refresh is loading, not missing
-  if (isProductsLoading) {
+  // Wait for catalog fetch or direct slug lookup before showing 404
+  if ((isProductsLoading && !product) || (isFetchingDirect && !product)) {
     return <ProductDetailSkeleton />;
   }
 
@@ -217,6 +243,7 @@ export function ProductDetailView({ slug }: { slug: string }) {
     : product.salePrice ?? product.price;
   const wished = wishlist.includes(product.id);
   const off = discountPercent(product);
+  const galleryImages = product.images.filter((src) => Boolean(src?.trim()));
 
   const related = products
     .filter(
@@ -232,8 +259,8 @@ export function ProductDetailView({ slug }: { slug: string }) {
     .filter(Boolean)
     .slice(0, 4);
   const lineSubtotal = price * qty;
-  const deliveryFee = storeDeliveryFee(shipping, district, lineSubtotal);
-  const deliveryEta = storeDeliveryEstimate(shipping, district);
+  const deliveryFee = shipping ? storeDeliveryFee(shipping, district, lineSubtotal) : null;
+  const deliveryEta = shipping ? storeDeliveryEstimate(shipping, district) : undefined;
 
   const add = () => {
     const targetVariant = variant || product.variants[0];
@@ -298,17 +325,29 @@ export function ProductDetailView({ slug }: { slug: string }) {
       title: 'Delivery & returns',
       body: (
         <div className="space-y-2">
-          <p>
-            Inside Dhaka ৳70 (free over ৳2,500) · 1–2 days. Outside Dhaka ৳130 ·
-            3–5 days. Cash on delivery available.
-          </p>
-          <p>
-            Easy 7-day returns on unworn items with tags.{' '}
-            {product.subcategory === 'Sarees' ||
-              product.subcategory === 'Jewellery'
-              ? 'This item can only be returned if damaged.'
-              : 'Free size exchange inside Dhaka.'}
-          </p>
+          {shipping ? (
+            <div>
+              <p>
+                Inside Dhaka: {formatBDT(shipping.insideDhaka)}. Outside Dhaka:{' '}
+                {formatBDT(shipping.outsideDhaka)}.
+              </p>
+              {shipping.freeDeliveryThreshold !== undefined &&
+                shipping.freeDeliveryThreshold > 0 && (
+                  <p>
+                    Free delivery on orders over{' '}
+                    {formatBDT(shipping.freeDeliveryThreshold)}.
+                  </p>
+                )}
+              {(shipping.insideDhakaEst || shipping.outsideDhakaEst) && (
+                <p>
+                  {shipping.insideDhakaEst && `Inside Dhaka: ${shipping.insideDhakaEst}. `}
+                  {shipping.outsideDhakaEst && `Outside Dhaka: ${shipping.outsideDhakaEst}.`}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p>Delivery rates are not configured for this store.</p>
+          )}
           <Link href="/policies/returns" className="underline text-clay">
             Read return policy
           </Link>
@@ -363,7 +402,7 @@ export function ProductDetailView({ slug }: { slug: string }) {
         {/* Left: Gallery — frame hugs the real image (no forced tall gray box) */}
         <div className="grid gap-3 sm:grid-cols-[72px_1fr] sm:items-start">
             <div className="order-2 flex gap-2 overflow-x-auto no-scrollbar sm:overflow-visible sm:order-1 sm:flex-col pb-1 sm:pb-0">
-              {product.images.map((src, i) => (
+              {galleryImages.map((src, i) => (
                 <button
                   key={i}
                   type="button"
@@ -375,28 +414,31 @@ export function ProductDetailView({ slug }: { slug: string }) {
                     image === i ? 'border-ink' : 'border-transparent'
                   )}
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={src || 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80'}
+                    src={src}
                     alt=""
                     onError={(e) => {
-                      e.currentTarget.src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80';
+                      e.currentTarget.hidden = true;
                     }}
                     className="h-16 w-16 object-cover sm:h-auto sm:w-full sm:aspect-square"
                   />
                 </button>
               ))}
             </div>
-            <div className="relative order-1 overflow-hidden rounded-lg sm:order-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={product.images[image] || 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80'}
-                alt={`${product.title} — ${color}`}
-                onError={(e) => {
-                  e.currentTarget.src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=600&auto=format&fit=crop&q=80';
-                }}
-                className="block h-auto w-full"
-              />
+            <div className="relative order-1 overflow-hidden rounded-lg bg-subtle sm:order-2">
+              {galleryImages[image] ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={galleryImages[image]}
+                  alt={`${product.title} — ${color}`}
+                  onError={(e) => {
+                    e.currentTarget.hidden = true;
+                  }}
+                  className="block h-auto w-full"
+                />
+              ) : (
+                <div className="aspect-[3/4] min-h-[420px] w-full" aria-label="No product image" />
+              )}
               {off > 0 && (
                 <span className="absolute left-4 top-4 rounded bg-clay px-2 py-1 text-xs font-semibold text-white">
                   −{off}%
@@ -582,34 +624,34 @@ export function ProductDetailView({ slug }: { slug: string }) {
                   aria-hidden
                 />
                 <div className="flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5 text-ink">
-                    Delivery to
-                    <select
-                      aria-label="Delivery district"
-                      value={district}
-                      onChange={(e) => setDistrict(e.target.value)}
-                      className="rounded border-none bg-transparent font-medium underline underline-offset-2 focus:outline-none cursor-pointer"
-                    >
-                      {districts.map((d) => (
-                        <option key={d} value={d}>
-                          {d}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <p className="mt-0.5 text-ink-muted">
-                    {deliveryEta} · {deliveryFee === 0 ? 'Free' : formatBDT(deliveryFee)}
-                  </p>
+                  {shipping ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5 text-ink">
+                        Delivery to
+                        <select
+                          aria-label="Delivery district"
+                          value={district}
+                          onChange={(e) => setDistrict(e.target.value)}
+                          className="rounded border-none bg-transparent font-medium underline underline-offset-2 focus:outline-none cursor-pointer"
+                        >
+                          <option value="" disabled>Select district</option>
+                          {districts.map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <p className="mt-0.5 text-ink-muted">
+                        {deliveryFee === null
+                          ? 'Select a district to see delivery charges.'
+                          : `${deliveryEta ? `${deliveryEta} · ` : ''}${deliveryFee === 0 ? 'Free' : formatBDT(deliveryFee)}`}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-ink-muted">Delivery rates are not configured.</p>
+                  )}
                 </div>
-              </div>
-              <div className="mt-3 flex items-start gap-3 border-t border-line pt-3">
-                <RotateCcwIcon
-                  className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted"
-                  aria-hidden
-                />
-                <p className="text-ink-muted">
-                  7-day easy returns & free size exchange in Dhaka
-                </p>
               </div>
             </div>
 
@@ -732,12 +774,34 @@ export function ProductDetailView({ slug }: { slug: string }) {
           }
           footer={
             <Button
-              onClick={() => {
-                if (alertContact.trim().length < 6)
-                  return toast.error('Enter your email or phone number');
-                setAlertOpen(null);
-                setAlertContact('');
-                toast.success('Alert set — we’ll be in touch.');
+              loading={alertSubmitting}
+              onClick={async () => {
+                if (alertContact.trim().length < 6) {
+                  toast.error('Enter your email or phone number');
+                  return;
+                }
+                if (!alertOpen) return;
+                setAlertSubmitting(true);
+                try {
+                  await storeService.createProductAlert({
+                    productId: product.id,
+                    type: alertOpen,
+                    contact: alertContact.trim(),
+                    color: color || undefined,
+                    size: size || undefined,
+                  });
+                  setAlertOpen(null);
+                  setAlertContact('');
+                  toast.success('Alert saved — we’ll be in touch.');
+                } catch (err: unknown) {
+                  const message =
+                    err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+                      ? err.message
+                      : 'Could not save alert. Please check your email or phone number.';
+                  toast.error(message);
+                } finally {
+                  setAlertSubmitting(false);
+                }
               }}
               className="cursor-pointer"
             >

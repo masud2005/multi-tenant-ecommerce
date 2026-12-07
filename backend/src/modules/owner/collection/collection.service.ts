@@ -218,25 +218,23 @@ export class CollectionService {
     }
   }
 
-  // Get all collections for a tenant (with fallback for public storefront)
-  async findAll(tenantId?: string) {
-    let targetTenantId = tenantId;
-    if (!targetTenantId) {
-      const defaultTenant = await this.prisma.tenant.findFirst({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-      });
-      targetTenantId = defaultTenant?.id;
-    }
-
-    if (!targetTenantId) {
+  // Get all collections for a tenant
+  async findAll(tenantId?: string, storefront = false) {
+    if (!tenantId) {
       return ResponseHelper.success([], 'No collections found');
     }
 
     const collections = await this.prisma.collection.findMany({
       where: {
-        tenantId: targetTenantId,
+        tenantId,
         deletedAt: null,
+        ...(storefront ? {
+          isActive: true,
+          AND: [
+            { OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }] },
+            { OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
+          ],
+        } : {}),
       },
       include: {
         _count: {
@@ -253,30 +251,40 @@ export class CollectionService {
   }
 
   // Get single collection details by ID or Slug
-  async findOne(idOrSlug: string, tenantId?: string) {
-    let targetTenantId = tenantId;
-    if (!targetTenantId) {
-      const defaultTenant = await this.prisma.tenant.findFirst({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-      });
-      targetTenantId = defaultTenant?.id;
-    }
-
-    if (!targetTenantId) {
+  async findOne(idOrSlug: string, tenantId?: string, storefront = false) {
+    if (!tenantId) {
       throw new NotFoundException('Collection');
     }
+    const targetTenantId = tenantId;
 
     const collection = await this.prisma.collection.findFirst({
       where: {
         OR: [{ id: idOrSlug }, { slug: idOrSlug }],
         tenantId: targetTenantId,
         deletedAt: null,
+        ...(storefront ? {
+          isActive: true,
+          AND: [
+            { OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }] },
+            { OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
+          ],
+        } : {}),
       },
       include: {
         products: {
+          where: storefront
+            ? {
+                product: {
+                  tenantId: targetTenantId,
+                  status: 'PUBLISHED',
+                  deletedAt: null,
+                },
+              }
+            : undefined,
           include: {
-            product: true,
+            product: storefront
+              ? { select: { id: true, slug: true, title: true } }
+              : true,
           },
         },
         _count: {

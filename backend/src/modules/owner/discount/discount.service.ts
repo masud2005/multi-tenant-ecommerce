@@ -198,12 +198,13 @@ export class DiscountService {
     dto: ApplyDiscountDto,
     userId?: string,
     tenantId?: string,
+    db: Pick<PrismaService, 'discount' | 'discountRedemption'> = this.prisma,
   ) {
     const targetTenantId = await this.resolveTenantId(tenantId);
     const cleanCode = dto.code.trim().toUpperCase();
 
     // ১. টেন্যান্ট ও কোড ভেরিফিকেশন
-    const discount = await this.prisma.discount.findUnique({
+    const discount = await db.discount.findUnique({
       where: {
         tenantId_code: {
           tenantId: targetTenantId,
@@ -248,7 +249,7 @@ export class DiscountService {
     // ৫. পার-ইউজার লিমিট চেক (DiscountRedemption টেবিল থেকে)
     const userLimit = discount.usageLimitPerUser ?? 1;
     if (userId) {
-      const userRedemptions = await this.prisma.discountRedemption.count({
+      const userRedemptions = await db.discountRedemption.count({
         where: {
           tenantId: targetTenantId,
           discountId: discount.id,
@@ -261,7 +262,7 @@ export class DiscountService {
         );
       }
     } else if (dto.customerEmail) {
-      const emailRedemptions = await this.prisma.discountRedemption.count({
+      const emailRedemptions = await db.discountRedemption.count({
         where: {
           tenantId: targetTenantId,
           discountId: discount.id,

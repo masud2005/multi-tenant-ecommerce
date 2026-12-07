@@ -3,7 +3,6 @@
 import React, {
   createContext,
   useContext,
-  useEffect,
   useState,
   useCallback,
   useMemo,
@@ -18,8 +17,6 @@ import {
   DEFAULT_LIGHT_THEME_ID,
   applyEcommerceTheme,
 } from '@/components/dashboard/theme/ecommerce-themes';
-
-export const THEME_STORAGE_KEY = 'tanti_theme_settings';
 
 export interface ThemeSettingsState {
   colorMode: ThemeMode;
@@ -48,68 +45,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [themePresetId, setThemePresetIdState] = useState<string>(DEFAULT_LIGHT_THEME_ID);
   const [themeStyle, setThemeStyleState] = useState<ThemeStyle>('solid');
   const [isThemeModalOpen, setThemeModalOpen] = useState(false);
-  const [isHydrated, setIsHydrated] = useState(false);
-
-  // Helper to persist current settings to localStorage
-  const persistSettings = useCallback((settings: ThemeSettingsState) => {
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(settings));
-        window.dispatchEvent(new CustomEvent('tanti-theme-changed', { detail: settings }));
-      }
-    } catch {
-      // ignore quota or access errors
-    }
-  }, []);
-
-  // Hydrate on mount from localStorage
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(THEME_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<ThemeSettingsState>;
-        const validMode: ThemeMode = parsed.colorMode === 'dark' ? 'dark' : 'light';
-        const validStyle: ThemeStyle = parsed.themeStyle === 'gradient' ? 'gradient' : 'solid';
-        const validPresetId = parsed.themePresetId || (validMode === 'dark' ? DEFAULT_DARK_THEME_ID : DEFAULT_LIGHT_THEME_ID);
-
-        setColorModeState(validMode);
-        setThemeStyleState(validStyle);
-        setThemePresetIdState(validPresetId);
-
-        const preset = getEcommerceThemePreset(validPresetId);
-        applyEcommerceTheme(preset, validStyle);
-      } else {
-        const defaultPreset = getEcommerceThemePreset(DEFAULT_LIGHT_THEME_ID);
-        applyEcommerceTheme(defaultPreset, 'solid');
-      }
-    } catch {
-      const defaultPreset = getEcommerceThemePreset(DEFAULT_LIGHT_THEME_ID);
-      applyEcommerceTheme(defaultPreset, 'solid');
-    } finally {
-      setIsHydrated(true);
-    }
-  }, []);
-
-  // Sync across tabs
-  useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === THEME_STORAGE_KEY && e.newValue) {
-        try {
-          const parsed = JSON.parse(e.newValue) as ThemeSettingsState;
-          setColorModeState(parsed.colorMode);
-          setThemePresetIdState(parsed.themePresetId);
-          setThemeStyleState(parsed.themeStyle);
-          const p = getEcommerceThemePreset(parsed.themePresetId);
-          applyEcommerceTheme(p, parsed.themeStyle);
-        } catch {
-          // ignore
-        }
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, []);
-
   // Set theme preset: synchronizes mode & style from the preset
   const setThemePreset = useCallback((presetId: string) => {
     const preset = getEcommerceThemePreset(presetId);
@@ -118,12 +53,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setThemeStyleState(preset.style);
 
     applyEcommerceTheme(preset, preset.style);
-    persistSettings({
-      themePresetId: preset.id,
-      colorMode: preset.mode,
-      themeStyle: preset.style,
-    });
-  }, [persistSettings]);
+  }, []);
 
   // Set color mode: auto-switches to default preset of that mode if incompatible
   const setColorMode = useCallback((newMode: ThemeMode) => {
@@ -138,12 +68,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
     const nextPreset = getEcommerceThemePreset(nextPresetId);
     applyEcommerceTheme(nextPreset, themeStyle);
-    persistSettings({
-      themePresetId: nextPresetId,
-      colorMode: newMode,
-      themeStyle,
-    });
-  }, [themePresetId, themeStyle, persistSettings]);
+  }, [themePresetId, themeStyle]);
 
   // Quick toggle mode (light <-> dark)
   const toggleColorMode = useCallback(() => {
@@ -155,12 +80,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setThemeStyleState(newStyle);
     const preset = getEcommerceThemePreset(themePresetId);
     applyEcommerceTheme(preset, newStyle);
-    persistSettings({
-      themePresetId,
-      colorMode,
-      themeStyle: newStyle,
-    });
-  }, [themePresetId, colorMode, persistSettings]);
+  }, [themePresetId]);
 
   // Reset to standard default
   const resetToDefault = useCallback(() => {
@@ -169,12 +89,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setColorModeState(defaultPreset.mode);
     setThemeStyleState(defaultPreset.style);
     applyEcommerceTheme(defaultPreset, defaultPreset.style);
-    persistSettings({
-      themePresetId: defaultPreset.id,
-      colorMode: defaultPreset.mode,
-      themeStyle: defaultPreset.style,
-    });
-  }, [persistSettings]);
+  }, []);
 
   const activePreset = useMemo(() => {
     return getEcommerceThemePreset(themePresetId);

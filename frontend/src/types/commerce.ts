@@ -33,7 +33,8 @@ export type OrderStatus =
   | 'returned'
   | 'refunded'
   | 'partially_refunded'
-  | 'failed';
+  | 'failed'
+  | 'unknown';
 
 export type PaymentStatus =
   | 'pending'
@@ -43,11 +44,12 @@ export type PaymentStatus =
   | 'cancelled'
   | 'partially_paid'
   | 'refunded'
-  | 'partially_refunded';
+  | 'partially_refunded'
+  | 'unknown';
 
-export type PaymentMethod = 'bkash' | 'nagad' | 'sslcommerz' | 'stripe' | 'cod';
+export type PaymentMethod = 'bkash' | 'nagad' | 'sslcommerz' | 'stripe' | 'cod' | 'unknown';
 
-export type FulfillmentStatus = 'unfulfilled' | 'partial' | 'fulfilled';
+export type FulfillmentStatus = 'unfulfilled' | 'partial' | 'fulfilled' | 'unknown';
 
 export interface Address {
   id: string;

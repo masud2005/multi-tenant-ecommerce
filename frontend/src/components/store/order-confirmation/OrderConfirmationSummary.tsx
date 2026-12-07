@@ -11,14 +11,10 @@ interface OrderConfirmationSummaryProps {
 }
 
 export function OrderConfirmationSummary({ order }: OrderConfirmationSummaryProps) {
-  const deliveryEstimate = order.shippingMethod?.toLowerCase().includes('pickup')
-    ? 'Ready today'
-    : order.shippingAddress.district === 'Dhaka'
-    ? 'Arrives in 1–2 days'
-    : 'Arrives in 3–5 days';
-
   const paymentText =
-    order.paymentStatus === 'paid'
+    order.paymentStatus === 'unknown'
+      ? 'Payment status unavailable'
+      : order.paymentStatus === 'paid'
       ? 'Paid'
       : order.paymentMethod === 'cod'
       ? `Pay ${formatBDT(order.total)} on delivery`
@@ -40,7 +36,6 @@ export function OrderConfirmationSummary({ order }: OrderConfirmationSummaryProp
         <div>
           <p className="text-xs text-ink-muted">Delivery</p>
           <p className="mt-1 font-medium text-ink">{order.shippingMethod}</p>
-          <p className="text-ink-soft">{deliveryEstimate}</p>
         </div>
 
         <div>
@@ -57,11 +52,13 @@ export function OrderConfirmationSummary({ order }: OrderConfirmationSummaryProp
       <ul className="divide-y divide-line px-6">
         {order.items.map((item) => (
           <li key={item.variantId || item.productId} className="flex items-center gap-4 py-4">
-            <img
-              src={item.image || '/placeholder.png'}
-              alt={item.title}
-              className="h-16 w-12 rounded border border-line object-cover"
-            />
+            {item.image && (
+              <img
+                src={item.image}
+                alt={item.title}
+                className="h-16 w-12 rounded border border-line object-cover"
+              />
+            )}
             <div className="flex-1 text-sm">
               <p className="font-medium text-ink">{item.title}</p>
               <p className="text-xs text-ink-muted">

@@ -17,7 +17,7 @@ export function DashboardProvider({
   planState = 'active'
 }: DashboardProviderProps) {
   return (
-    <StoreProvider>
+    <StoreProvider storefront={false}>
       <AdminProvider role={role} planState={planState}>
         {children}
       </AdminProvider>

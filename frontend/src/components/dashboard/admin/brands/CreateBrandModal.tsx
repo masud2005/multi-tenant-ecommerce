@@ -118,7 +118,7 @@ export function CreateBrandModal({
           id: res?.data?.id,
           name: name.trim(),
           slug: brandSlug,
-          description: description.trim() || 'Curated partner brand on Tanti.',
+          description: description.trim() || null,
           logo: logo.trim() || null,
           isActive,
           _count: { products: 0 },

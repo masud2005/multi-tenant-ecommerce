@@ -221,7 +221,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
     if (!next) return;
     if (next === 'shipped') {
       setShip({
-        courier: order.courier || couriers[0]?.name || 'Pathao',
+        courier: order.courier || '',
         tracking: order.tracking || '',
         notify: true,
       });

@@ -20,41 +20,8 @@ export class CartService {
     tenantId?: string,
     customerId?: string,
   ): Promise<string> {
-    if (
-      tenantId &&
-      tenantId.length > 10 &&
-      tenantId !== 'e0f8bdb1-da0a-4907-9d82-08ef1be77ac2'
-    ) {
-      const exists = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-      });
-      if (exists) return exists.id;
-    }
-
-    if (customerId) {
-      // Find tenant from customer's profile or previous cart
-      const profile = await this.prisma.customerProfile.findFirst({
-        where: { userId: customerId, deletedAt: null },
-        select: { tenantId: true },
-      });
-      if (profile?.tenantId) return profile.tenantId;
-
-      const existingCart = await this.prisma.cart.findFirst({
-        where: { customerId },
-        orderBy: { updatedAt: 'desc' },
-        select: { tenantId: true },
-      });
-      if (existingCart?.tenantId) return existingCart.tenantId;
-    }
-
-    const defaultTenant = await this.prisma.tenant.findFirst({
-      where: { deletedAt: null },
-      orderBy: { createdAt: 'asc' },
-    });
-    if (!defaultTenant) {
-      throw new NotFoundException('Tenant not found');
-    }
-    return defaultTenant.id;
+    if (!tenantId) throw new NotFoundException('Store context required');
+    return tenantId;
   }
 
   /**
@@ -134,6 +101,12 @@ export class CartService {
       userIdOrCustomerId,
       tenantId,
     );
+    if (!customerProfileId) {
+      if (!sessionToken || !/^[0-9a-f-]{36}$/i.test(sessionToken)) throw new BadRequestException('Guest cart session required');
+      const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } });
+      const settings = tenant?.settings as { flags?: { guest?: boolean }; guestCheckout?: boolean } | null;
+      if ((settings?.flags?.guest ?? settings?.guestCheckout) !== true) throw new BadRequestException('Please sign in to shop');
+    }
     let cart = null;
 
     // ১. লগইন করা কাস্টমারের কার্ট খোঁজা
@@ -144,14 +117,6 @@ export class CartService {
           customerId: customerProfileId,
         },
       });
-
-      // কাস্টমারের কোনো পূর্ববর্তী সক্রিয় কার্ট থাকলে সেটা ব্যবহার করা
-      if (!cart) {
-        cart = await this.prisma.cart.findFirst({
-          where: { customerId: customerProfileId },
-          orderBy: { updatedAt: 'desc' },
-        });
-      }
     }
 
     // ২. গেস্ট ইউজারের সেশন টোকেন দিয়ে কার্ট খোঁজা (শুধুমাত্র আনঅথেনটিকেটেড অবস্থায়)
@@ -321,7 +286,15 @@ export class CartService {
       include: { product: true },
     });
 
-    if (!variant || !variant.enabled) {
+    if (
+      !variant ||
+      !variant.enabled ||
+      variant.deletedAt ||
+      variant.productId !== dto.productId ||
+      variant.product.tenantId !== targetTenantId ||
+      variant.product.deletedAt ||
+      variant.product.status !== 'PUBLISHED'
+    ) {
       throw new NotFoundException('Selected product variant is not available');
     }
 
@@ -442,12 +415,31 @@ export class CartService {
         where: { id: existingItem.id },
       });
     } else {
-      const isPreorder = existingItem.product?.preorder || false;
-      const availableStock = Math.max(
-        0,
-        (existingItem.variant?.stock ?? 0) -
-          (existingItem.variant?.reserved ?? 0),
-      );
+      const variant =
+        dto.variantId && dto.variantId !== existingItem.variantId
+          ? await this.prisma.productVariant.findFirst({
+              where: {
+                id: dto.variantId,
+                productId: existingItem.productId,
+                deletedAt: null,
+                enabled: true,
+              },
+            })
+          : existingItem.variant;
+      if (
+        !variant ||
+        !variant.enabled ||
+        variant.deletedAt ||
+        existingItem.product.tenantId !== targetTenantId ||
+        existingItem.product.deletedAt ||
+        existingItem.product.status !== 'PUBLISHED'
+      ) {
+        throw new NotFoundException(
+          'Selected product variant is not available',
+        );
+      }
+      const isPreorder = existingItem.product.preorder;
+      const availableStock = Math.max(0, variant.stock - variant.reserved);
 
       if (!isPreorder && newQty > availableStock) {
         throw new BadRequestException(
@@ -459,6 +451,7 @@ export class CartService {
         where: { id: existingItem.id },
         data: {
           qty: newQty,
+          variantId: variant.id,
           savedForLater:
             dto.savedForLater !== undefined
               ? dto.savedForLater

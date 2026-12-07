@@ -22,8 +22,8 @@ const defaultAddress: Address = {
   name: '',
   phone: '',
   line1: '',
-  area: 'Dhanmondi',
-  district: 'Dhaka',
+  area: '',
+  district: '',
   isDefaultShipping: false,
 };
 
@@ -56,6 +56,8 @@ export function AddressModal({
     if (draft.line1.trim().length < 5) {
       nextErrors.line1 = 'Enter house, road and area';
     }
+    if (!draft.district) nextErrors.district = 'Select district';
+    if (!draft.area) nextErrors.area = 'Select thana / area';
 
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
@@ -116,13 +118,13 @@ export function AddressModal({
         <Select
           label="District"
           value={draft.district}
+          error={errors.district}
           onChange={(e) => {
             const nextDistrict = e.target.value;
-            const districtAreas = areasFor(nextDistrict);
             setDraft({
               ...draft,
               district: nextDistrict,
-              area: districtAreas[0] || '',
+              area: '',
             });
           }}
           options={districts}
@@ -131,6 +133,7 @@ export function AddressModal({
         <Select
           label="Thana / area"
           value={draft.area}
+          error={errors.area}
           onChange={(e) => setDraft({ ...draft, area: e.target.value })}
           options={areasFor(draft.district)}
         />

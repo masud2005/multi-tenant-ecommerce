@@ -11,6 +11,7 @@ import { seedCustomers } from './customer.seed';
 import { seedOrders } from './order.seed';
 import { seedContent } from './content.seed';
 import { seedNotificationTemplates } from './notification.seed';
+import { parseSeedDemoData } from './seed-options';
 
 const connectionString =
     process.env.DATABASE_URL || process.env['DATABASE_URL'];
@@ -22,20 +23,29 @@ const adapter = new PrismaPg({ connectionString });
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
-    console.log('--- Starting Full Database Seeding ---');
+    const seedDemoData = parseSeedDemoData(process.env.SEED_DEMO_DATA);
+    if (seedDemoData && process.env.NODE_ENV === 'production') {
+        throw new Error('Refusing to run demo data seeds when NODE_ENV=production');
+    }
+
+    console.log('--- Starting Database Seeding ---');
 
     await seedAdmin(prisma);
-    await seedCategories(prisma);
-    await seedBrands(prisma);
-    await seedCollections(prisma);
-    await seedProducts(prisma);
-    await seedCustomers(prisma);
-    await seedDiscounts(prisma);
-    await seedOrders(prisma);
-    await seedContent(prisma);
-    await seedNotificationTemplates(prisma);
 
-    console.log('--- Database Seeding Completed Successfully! ---');
+    if (seedDemoData) {
+        await seedCategories(prisma);
+        await seedBrands(prisma);
+        await seedCollections(prisma);
+        await seedProducts(prisma);
+        await seedCustomers(prisma);
+        await seedDiscounts(prisma);
+        await seedOrders(prisma);
+        await seedContent(prisma);
+        await seedNotificationTemplates(prisma);
+        console.log('--- Demo data seeding completed successfully! ---');
+    } else {
+        console.log('SEED_DEMO_DATA is false; skipped demo catalog, customer, order, and content seeds.');
+    }
 }
 
 main()

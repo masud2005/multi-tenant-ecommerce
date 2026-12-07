@@ -24,7 +24,7 @@ import { CollectionService } from './collection.service';
 import { CreateCollectionDto } from './dto/create-collection.dto';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { OptionalJwtAuthGuard } from '../../../common/guards/optional-jwt-auth.guard';
+import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import {
@@ -61,7 +61,7 @@ export class CollectionController {
   }
 
   @Get()
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Get all collections for owner tenant or public storefront',
@@ -75,7 +75,7 @@ export class CollectionController {
   }
 
   @Get(':idOrSlug')
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get single collection details by ID or Slug' })
   @ApiResponse({

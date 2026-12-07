@@ -1,6 +1,7 @@
 import { apiClient } from './api-client';
 import type { ApiResponse } from '@/types';
 import type { TenantTheme, ThemeSection } from '@/types/theme';
+import type { LandingConfig } from '@/lib/landing-config';
 
 export interface ThemeCollectionResponse {
   themes?: TenantTheme[];
@@ -27,6 +28,7 @@ export interface UpdateThemePayload {
   fontBody?: string;
   borderRadius?: string;
   cardStyle?: string;
+  themeStyle?: TenantTheme['themeStyle'];
   customCss?: string;
 }
 
@@ -43,6 +45,10 @@ export const themeService = {
   // Get active live theme for storefront (public, no auth required)
   async getLiveTheme(): Promise<ApiResponse<TenantTheme>> {
     return await apiClient.get<ApiResponse<TenantTheme>>('/owner/theme/live');
+  },
+
+  async updateLanding(config: LandingConfig) {
+    return apiClient.patch<ApiResponse<unknown>>('/owner/theme/landing', { config });
   },
 
   // Get single theme with full version history (admin)

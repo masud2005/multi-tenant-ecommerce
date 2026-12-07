@@ -456,7 +456,7 @@ function ReturnsContent() {
                     <div className="flex-1 min-w-0">
                       <p className="font-medium text-ink truncate">{i.title}</p>
                       <p className="text-xs text-ink-muted">
-                        {[i.color, i.size].filter(Boolean).join(' / ') || 'Standard'} · Qty{' '}
+                        {[i.color, i.size].filter(Boolean).join(' / ') || '—'} · Qty{' '}
                         {i.qty}
                       </p>
                     </div>

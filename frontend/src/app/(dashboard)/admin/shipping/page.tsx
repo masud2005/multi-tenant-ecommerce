@@ -16,42 +16,41 @@ import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/button';
 import { formatBDT } from '@/utils/format';
 
+const EMPTY_SHIPPING_CONFIG = {
+  insideDhaka: '',
+  outsideDhaka: '',
+  freeDeliveryThreshold: '',
+  insideDhakaEst: '',
+  outsideDhakaEst: '',
+  pickup: false,
+};
+
 export default function AdminShippingPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
-
-  const [shippingConfig, setShippingConfig] = useState({
-    insideDhaka: 70,
-    outsideDhaka: 150,
-    freeDeliveryThreshold: 2500,
-    insideDhakaEst: '1–2 business days',
-    outsideDhakaEst: '2–4 business days',
-    pickup: false,
-  });
+  const [loadError, setLoadError] = useState(false);
+  const [shippingConfig, setShippingConfig] = useState(EMPTY_SHIPPING_CONFIG);
 
   const loadShippingSettings = async () => {
     try {
       setIsLoading(true);
+      setLoadError(false);
       const res = await storeService.getOwnerSettings();
-      if (res?.data?.settings?.shipping) {
-        const sh = res.data.settings.shipping;
-        setShippingConfig((prev) => ({
-          ...prev,
-          insideDhaka: typeof sh.insideDhaka === 'number' ? sh.insideDhaka : prev.insideDhaka,
-          outsideDhaka: typeof sh.outsideDhaka === 'number' ? sh.outsideDhaka : prev.outsideDhaka,
-          freeDeliveryThreshold:
-            typeof sh.freeDeliveryThreshold === 'number'
-              ? sh.freeDeliveryThreshold
-              : typeof sh.freeShippingThreshold === 'number'
-                ? sh.freeShippingThreshold
-                : prev.freeDeliveryThreshold,
-          insideDhakaEst: sh.insideDhakaEst || prev.insideDhakaEst,
-          outsideDhakaEst: sh.outsideDhakaEst || prev.outsideDhakaEst,
-          pickup: sh.pickup !== undefined ? !!sh.pickup : prev.pickup,
-        }));
-      }
+      const sh = res?.data?.settings?.shipping;
+      const threshold = sh?.freeDeliveryThreshold ?? sh?.freeShippingThreshold;
+      setShippingConfig({
+        insideDhaka: sh?.insideDhaka !== undefined ? String(sh.insideDhaka) : '',
+        outsideDhaka: sh?.outsideDhaka !== undefined ? String(sh.outsideDhaka) : '',
+        freeDeliveryThreshold: threshold !== undefined ? String(threshold) : '',
+        insideDhakaEst: typeof sh?.insideDhakaEst === 'string' ? sh.insideDhakaEst : '',
+        outsideDhakaEst: typeof sh?.outsideDhakaEst === 'string' ? sh.outsideDhakaEst : '',
+        pickup: sh?.pickup === true,
+      });
     } catch (err: unknown) {
-      console.warn('Could not load shipping settings:', err);
+      console.error('Could not load shipping settings:', err);
+      setShippingConfig(EMPTY_SHIPPING_CONFIG);
+      setLoadError(true);
+      toast.error('Could not load shipping settings');
     } finally {
       setIsLoading(false);
     }
@@ -62,14 +61,31 @@ export default function AdminShippingPage() {
   }, []);
 
   const handleSaveShipping = async () => {
+    const insideDhaka = Number(shippingConfig.insideDhaka);
+    const outsideDhaka = Number(shippingConfig.outsideDhaka);
+    const freeDeliveryThreshold = Number(shippingConfig.freeDeliveryThreshold || 0);
+    if (
+      !shippingConfig.insideDhaka.trim() ||
+      !shippingConfig.outsideDhaka.trim() ||
+      !Number.isFinite(insideDhaka) ||
+      insideDhaka < 0 ||
+      !Number.isFinite(outsideDhaka) ||
+      outsideDhaka < 0 ||
+      !Number.isFinite(freeDeliveryThreshold) ||
+      freeDeliveryThreshold < 0
+    ) {
+      toast.error('Enter valid non-negative delivery rates and free-delivery threshold');
+      return;
+    }
+
     try {
       setIsSaving(true);
       await storeService.updateOwnerSettings({
         settings: {
           shipping: {
-            insideDhaka: Number(shippingConfig.insideDhaka) || 0,
-            outsideDhaka: Number(shippingConfig.outsideDhaka) || 0,
-            freeDeliveryThreshold: Number(shippingConfig.freeDeliveryThreshold) || 0,
+            insideDhaka,
+            outsideDhaka,
+            freeDeliveryThreshold,
             insideDhakaEst: shippingConfig.insideDhakaEst,
             outsideDhakaEst: shippingConfig.outsideDhakaEst,
             pickup: shippingConfig.pickup,
@@ -106,7 +122,7 @@ export default function AdminShippingPage() {
                 action="update"
                 size="sm"
                 onClick={handleSaveShipping}
-                disabled={isSaving}
+                disabled={isSaving || isLoading || loadError}
                 className="cursor-pointer"
               >
                 {isSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Save className="h-4 w-4 mr-1" />}
@@ -115,6 +131,13 @@ export default function AdminShippingPage() {
             </div>
           }
         />
+
+        {loadError && (
+          <p role="alert" className="rounded-md bg-danger-soft p-3 text-sm text-danger">
+            Shipping settings could not be loaded. Refresh before editing to avoid overwriting
+            existing configuration.
+          </p>
+        )}
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="space-y-6 min-w-0">
@@ -141,7 +164,7 @@ export default function AdminShippingPage() {
                       prefix="৳"
                       value={shippingConfig.insideDhaka}
                       onChange={(e) =>
-                        setShippingConfig({ ...shippingConfig, insideDhaka: Number(e.target.value) })
+                        setShippingConfig({ ...shippingConfig, insideDhaka: e.target.value })
                       }
                       placeholder="70"
                     />
@@ -179,7 +202,7 @@ export default function AdminShippingPage() {
                       onChange={(e) =>
                         setShippingConfig({
                           ...shippingConfig,
-                          outsideDhaka: Number(e.target.value),
+                            outsideDhaka: e.target.value,
                         })
                       }
                       placeholder="150"
@@ -217,7 +240,7 @@ export default function AdminShippingPage() {
                     onChange={(e) =>
                       setShippingConfig({
                         ...shippingConfig,
-                        freeDeliveryThreshold: Number(e.target.value),
+                        freeDeliveryThreshold: e.target.value,
                       })
                     }
                     placeholder="0 = disabled"
@@ -225,8 +248,10 @@ export default function AdminShippingPage() {
                   />
                 </div>
                 <p className="text-xs text-ink-soft">
-                  Current rule: Free delivery on orders over{' '}
-                  <b className="text-ink">{formatBDT(shippingConfig.freeDeliveryThreshold)}</b>.
+                  {Number(shippingConfig.freeDeliveryThreshold) > 0
+                    ? <>Current rule: Free delivery on orders over{' '}
+                      <b className="text-ink">{formatBDT(Number(shippingConfig.freeDeliveryThreshold))}</b>.</>
+                    : 'Free delivery threshold is not enabled.'}
                 </p>
               </div>
             </Panel>

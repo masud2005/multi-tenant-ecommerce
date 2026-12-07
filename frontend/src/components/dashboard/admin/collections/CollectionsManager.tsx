@@ -22,7 +22,6 @@ import { CollectionCard } from './CollectionCard';
 import { CreateCollectionModal } from './CreateCollectionModal';
 import { collectionService } from '@/services/collection-service';
 import { productService } from '@/services/product-service';
-import { images } from '@/data/images';
 import type { CollectionItem } from '@/types/collection';
 import type { Product } from '@/types/product';
 import { cn } from '@/lib/utils';
@@ -97,7 +96,7 @@ export function CollectionsManager({
           slug: c.slug,
           name: c.name,
           description: c.description || '',
-          image: c.image || images.hero,
+          image: c.image || '',
           type: (c.type?.toLowerCase() === 'rule' ? 'rule' : 'manual') as 'manual' | 'rule',
           ruleDetails: c.rule && typeof c.rule === 'object' ? c.rule : undefined,
           rule:

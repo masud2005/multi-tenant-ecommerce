@@ -35,23 +35,31 @@ export default function AdminDashboardPage() {
   const [userName, setUserName] = useState<string>('');
   const [range, setRange] = useState<Range>('30d');
   const [realOverview, setRealOverview] = useState<AnalyticsOverviewResponse | null>(null);
-  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(false);
-  const [pendingReplyCount, setPendingReplyCount] = useState(0);
-  const [pendingReturnsCount, setPendingReturnsCount] = useState(0);
-  const [ownerOrders, setOwnerOrders] = useState<Order[]>([]);
-  const [lowStock, setLowStock] = useState<InventoryVariantItem[]>([]);
+  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(true);
+  const [overviewLoadError, setOverviewLoadError] = useState(false);
+  const [pendingReplyCount, setPendingReplyCount] = useState<number | null>(null);
+  const [pendingReturnsCount, setPendingReturnsCount] = useState<number | null>(null);
+  const [ownerOrders, setOwnerOrders] = useState<Order[] | null>(null);
+  const [lowStock, setLowStock] = useState<InventoryVariantItem[] | null>(null);
   const storeName = tenant?.name?.trim() || 'your store';
   const greetingName = userName || 'there';
 
   const fetchOverview = () => {
     setIsLoadingAnalytics(true);
+    setOverviewLoadError(false);
+    setRealOverview(null);
     analyticsService
       .getAnalyticsOverview(range === '7d' ? '7 days' : '30 days')
       .then((res) => {
-        if (res) setRealOverview(res);
+        if (res) {
+          setRealOverview(res);
+        } else {
+          setOverviewLoadError(true);
+        }
       })
       .catch((err) => {
-        console.warn('Could not load live analytics:', err);
+        console.error('Could not load live analytics:', err);
+        setOverviewLoadError(true);
       })
       .finally(() => {
         setIsLoadingAnalytics(false);
@@ -72,8 +80,9 @@ export default function AdminDashboardPage() {
           setPendingReplyCount(res?.data?.stats?.pendingReplyCount || 0);
         }
       })
-      .catch(() => {
-        if (!cancelled) setPendingReplyCount(0);
+      .catch((err) => {
+        console.error('Could not load pending review count:', err);
+        if (!cancelled) setPendingReplyCount(null);
       });
     return () => {
       cancelled = true;
@@ -89,8 +98,9 @@ export default function AdminDashboardPage() {
       .then((res) => {
         if (!cancelled) setOwnerOrders(res?.data?.orders || []);
       })
-      .catch(() => {
-        if (!cancelled) setOwnerOrders([]);
+      .catch((err) => {
+        console.error('Could not load dashboard orders:', err);
+        if (!cancelled) setOwnerOrders(null);
       });
     return () => {
       cancelled = true;
@@ -111,8 +121,9 @@ export default function AdminDashboardPage() {
           );
         }
       })
-      .catch(() => {
-        if (!cancelled) setPendingReturnsCount(0);
+      .catch((err) => {
+        console.error('Could not load pending return count:', err);
+        if (!cancelled) setPendingReturnsCount(null);
       });
     return () => {
       cancelled = true;
@@ -128,8 +139,9 @@ export default function AdminDashboardPage() {
       .then((res) => {
         if (!cancelled) setLowStock(res?.data?.items || []);
       })
-      .catch(() => {
-        if (!cancelled) setLowStock([]);
+      .catch((err) => {
+        console.error('Could not load low-stock inventory:', err);
+        if (!cancelled) setLowStock(null);
       });
     return () => {
       cancelled = true;
@@ -175,6 +187,7 @@ export default function AdminDashboardPage() {
     conversionRate: realOverview?.kpis?.conversionRate ?? 0,
     returningRate: realOverview?.kpis?.returningRate ?? 0,
   };
+  const overviewUnavailable = overviewLoadError || (isLoadingAnalytics && !realOverview);
   const showMoney = can('analytics');
 
   useEffect(() => {
@@ -192,15 +205,17 @@ export default function AdminDashboardPage() {
     month: 'long',
   }).format(new Date());
 
-  const toFulfill = ownerOrders.filter((o) =>
+  const loadedOrders = ownerOrders || [];
+  const toFulfill = loadedOrders.filter((o) =>
     ['confirmed', 'processing'].includes(o.status),
   );
-  const toShip = ownerOrders.filter((o) => o.status === 'packed');
-  const unpaid = ownerOrders.filter(
+  const toShip = loadedOrders.filter((o) => o.status === 'packed');
+  const unpaid = loadedOrders.filter(
     (o) => o.status === 'pending_payment' || o.paymentStatus === 'failed',
   );
 
-  const topProducts = useMemo<TopProductRow[]>(() => {
+  const topProducts = useMemo<TopProductRow[] | null>(() => {
+    if (!ownerOrders) return null;
     const map = new Map<string, TopProductRow>();
     for (const o of ownerOrders) {
       if (['cancelled', 'failed', 'refunded'].includes(o.status)) continue;
@@ -225,10 +240,10 @@ export default function AdminDashboardPage() {
   }, [ownerOrders]);
 
   const todos = [
-    { label: 'Orders to fulfill', count: toFulfill.length, to: '/admin/orders?tab=unfulfilled', icon: Package, show: can('orders') },
-    { label: 'Packed, awaiting courier', count: toShip.length, to: '/admin/orders?tab=packed', icon: Package, show: can('orders') },
+    { label: 'Orders to fulfill', count: ownerOrders ? toFulfill.length : null, to: '/admin/orders?tab=unfulfilled', icon: Package, show: can('orders') },
+    { label: 'Packed, awaiting courier', count: ownerOrders ? toShip.length : null, to: '/admin/orders?tab=packed', icon: Package, show: can('orders') },
     { label: 'Returns to review', count: pendingReturnsCount, to: '/admin/returns', icon: RotateCcw, show: can('returns') },
-    { label: 'Payments needing attention', count: unpaid.length, to: '/admin/orders?tab=unpaid', icon: CreditCard, show: can('orders') },
+    { label: 'Payments needing attention', count: ownerOrders ? unpaid.length : null, to: '/admin/orders?tab=unpaid', icon: CreditCard, show: can('orders') },
     { label: 'Reviews awaiting reply', count: pendingReplyCount, to: '/admin/reviews', icon: Star, show: can('reviews') },
   ].filter((t) => t.show);
 
@@ -250,14 +265,22 @@ export default function AdminDashboardPage() {
               <div className="min-w-0">
                 <p className="text-xs sm:text-sm text-ink-muted">Net sales</p>
                 <p className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight text-ink tabular-nums truncate">
-                  {formatBDT(total)}
+                  {overviewUnavailable ? '—' : formatBDT(total)}
                 </p>
                 <p className="mt-1 flex flex-wrap items-center gap-1 text-xs sm:text-sm">
-                  <span className="inline-flex items-center font-medium text-success">
-                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
-                    {change.toFixed(1)}%
-                  </span>
-                  <span className="text-ink-muted">vs previous period</span>
+                  {overviewUnavailable ? (
+                    <span className="text-ink-muted">
+                      {overviewLoadError ? 'Analytics unavailable' : 'Loading analytics…'}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="inline-flex items-center font-medium text-success">
+                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
+                        {change.toFixed(1)}%
+                      </span>
+                      <span className="text-ink-muted">vs previous period</span>
+                    </>
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
@@ -288,6 +311,11 @@ export default function AdminDashboardPage() {
               </div>
             </div>
             <div className="h-60 sm:h-64 px-1 sm:px-2 pb-2 pt-2 sm:pt-4 w-full min-w-0 overflow-hidden">
+              {overviewUnavailable ? (
+                <div className="flex h-full items-center justify-center text-sm text-ink-muted">
+                  {overviewLoadError ? 'Analytics could not be loaded.' : 'Loading analytics…'}
+                </div>
+              ) : (
               <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <AreaChart data={series} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
                   <CartesianGrid stroke="rgb(var(--line))" vertical={false} />
@@ -329,13 +357,14 @@ export default function AdminDashboardPage() {
                   />
                 </AreaChart>
               </ResponsiveContainer>
+              )}
             </div>
             <dl className="grid grid-cols-2 border-t border-line sm:grid-cols-4">
               {[
-                ['Orders', formatNumber(displayKpis.orders)],
-                ['Avg. order value', formatBDT(displayKpis.aov)],
-                ['Conversion', `${displayKpis.conversionRate}%`],
-                ['Returning customers', `${displayKpis.returningRate}%`],
+                ['Orders', overviewUnavailable ? '—' : formatNumber(displayKpis.orders)],
+                ['Avg. order value', overviewUnavailable ? '—' : formatBDT(displayKpis.aov)],
+                ['Conversion', overviewUnavailable ? '—' : `${displayKpis.conversionRate}%`],
+                ['Returning customers', overviewUnavailable ? '—' : `${displayKpis.returningRate}%`],
               ].map(([l, v], i) => (
                 <div
                   key={l}
@@ -354,8 +383,12 @@ export default function AdminDashboardPage() {
           </Panel>
         ) : (
           <Panel className="lg:col-span-2 min-w-0" title="Your queue" description="Sales figures are hidden for your role.">
-            <p className="text-2xl sm:text-3xl font-semibold text-ink">{toFulfill.length + toShip.length} orders</p>
-            <p className="mt-1 text-sm text-ink-muted">need picking, packing or handover today</p>
+            <p className="text-2xl sm:text-3xl font-semibold text-ink">
+              {ownerOrders ? `${toFulfill.length + toShip.length} orders` : '—'}
+            </p>
+            <p className="mt-1 text-sm text-ink-muted">
+              {ownerOrders ? 'need picking, packing or handover today' : 'Order data could not be loaded.'}
+            </p>
           </Panel>
         )}
 
@@ -374,7 +407,7 @@ export default function AdminDashboardPage() {
                         t.count ? 'bg-ink text-canvas' : 'bg-subtle text-ink-muted'
                       )}
                     >
-                      {t.count}
+                      {t.count ?? '—'}
                     </span>
                     <ChevronRight className="h-4 w-4 text-ink-muted shrink-0" aria-hidden />
                   </Link>
@@ -395,7 +428,7 @@ export default function AdminDashboardPage() {
           flush
         >
           <ul className="divide-y divide-line">
-            {ownerOrders.slice(0, 6).map((o) => (
+            {(ownerOrders || []).slice(0, 6).map((o) => (
               <li key={o.id}>
                 <Link
                   href={`/admin/orders/${o.id}`}
@@ -429,17 +462,23 @@ export default function AdminDashboardPage() {
                 </Link>
               </li>
             ))}
-            {ownerOrders.length === 0 && (
+            {!can('orders') && (
+              <li className="px-5 py-8 text-sm text-ink-muted">Orders are not available for your role.</li>
+            )}
+            {can('orders') && ownerOrders === null && (
+              <li className="px-5 py-8 text-sm text-ink-muted">Orders could not be loaded.</li>
+            )}
+            {can('orders') && ownerOrders?.length === 0 && (
               <li className="px-5 py-8 text-sm text-ink-muted">No orders yet.</li>
             )}
           </ul>
         </Panel>
 
         <div className="space-y-6 min-w-0">
-          {showMoney && (
+          {showMoney && can('orders') && (
             <Panel title="Top products · recent orders" flush className="min-w-0">
               <ol className="divide-y divide-line">
-                {topProducts.map((p, i) => (
+                {(topProducts || []).map((p, i) => (
                   <li key={p.key} className="flex items-center gap-3 px-4 sm:px-5 py-2.5">
                     <span className="w-4 text-xs text-ink-muted tabular-nums shrink-0">{i + 1}</span>
                     {p.image ? (
@@ -451,7 +490,10 @@ export default function AdminDashboardPage() {
                     <span className="text-xs text-ink-muted tabular-nums shrink-0">{p.qty} sold</span>
                   </li>
                 ))}
-                {topProducts.length === 0 && (
+                {topProducts === null && (
+                  <li className="px-5 py-6 text-sm text-ink-muted">Sales data could not be loaded.</li>
+                )}
+                {topProducts?.length === 0 && (
                   <li className="px-5 py-6 text-sm text-ink-muted">No product sales in loaded orders yet.</li>
                 )}
               </ol>
@@ -473,12 +515,12 @@ export default function AdminDashboardPage() {
               flush
             >
               <ul className="divide-y divide-line">
-                {lowStock.map((v) => {
+                {(lowStock || []).map((v) => {
                   const available = Math.max(0, (v.stock || 0) - (v.reserved || 0));
                   return (
                     <li key={v.id} className="flex items-center gap-3 px-4 sm:px-5 py-2.5 text-sm">
                       <span className="flex-1 min-w-0 truncate text-ink">
-                        {v.product?.title || 'Product'}{' '}
+                        {v.product?.title || 'Product title unavailable'}{' '}
                         <span className="text-ink-muted">
                           · {[v.color, v.size].filter(Boolean).join(' / ') || v.sku}
                         </span>
@@ -494,7 +536,10 @@ export default function AdminDashboardPage() {
                     </li>
                   );
                 })}
-                {lowStock.length === 0 && (
+                {lowStock === null && (
+                  <li className="px-5 py-6 text-sm text-ink-muted">Inventory data could not be loaded.</li>
+                )}
+                {lowStock?.length === 0 && (
                   <li className="px-5 py-6 text-sm text-ink-muted">No low-stock variants.</li>
                 )}
               </ul>

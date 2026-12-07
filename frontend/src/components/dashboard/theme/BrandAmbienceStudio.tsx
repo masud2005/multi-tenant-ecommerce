@@ -66,7 +66,7 @@ export function BrandAmbienceStudio({ theme, onChange }: BrandAmbienceStudioProp
   const { setThemePreset, setThemeStyle, themeStyle: globalStyle } = useTheme();
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [activeStyle, setActiveStyle] = useState<ThemeStyle>(globalStyle || 'solid');
+  const [activeStyle, setActiveStyle] = useState<ThemeStyle>(theme.themeStyle ?? globalStyle);
 
   // Find current active preset based on current theme colors
   const activePresetId = useMemo(() => {

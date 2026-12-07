@@ -4,7 +4,7 @@ export function setCookie(name: string, value: string, days = 30) {
   if (typeof document === 'undefined') return;
   const maxAge = days * 24 * 60 * 60;
   // Use Lax same-site and root path for secure credential propagation
-  document.cookie = `${encodeURIComponent(name)}=${encodeURIComponent(value)}; path=/; max-age=${maxAge}; SameSite=Lax`;
+  document.cookie = `${encodeURIComponent(name)}=${encodeURIComponent(value)}; path=/; max-age=${maxAge}; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
 }
 
 export function getCookie(name: string): string | null {

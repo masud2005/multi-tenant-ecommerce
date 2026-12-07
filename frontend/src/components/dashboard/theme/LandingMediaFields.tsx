@@ -10,8 +10,14 @@ import {
   type LandingConfig,
   type LandingHeroSlide,
 } from '@/lib/landing-config';
-import { readLandingImageFile } from '@/utils/landing-image';
+import { mediaService } from '@/services/media-service';
 import { cn } from '@/utils/cn';
+
+async function uploadLandingImage(file: File) {
+  const response = await mediaService.uploadFile(file);
+  if (!response.success || !response.data?.url) throw new Error('Image upload failed.');
+  return response.data.url;
+}
 
 function newSlideId() {
   return `slide-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -105,7 +111,7 @@ export function HeroSlidesEditor({
       const picked = files.slice(0, remaining);
       const created: LandingHeroSlide[] = [];
       for (const file of picked) {
-        const image = await readLandingImageFile(file);
+        const image = await uploadLandingImage(file);
         created.push({
           id: newSlideId(),
           image,
@@ -202,7 +208,7 @@ export function PromoImageEditor({
     if (!file) return;
     setBusy(true);
     try {
-      const next = await readLandingImageFile(file);
+      const next = await uploadLandingImage(file);
       onChange({
         promoImage: next,
         promoImageAlt: alt || file.name.replace(/\.[^.]+$/, '') || 'Offer image',

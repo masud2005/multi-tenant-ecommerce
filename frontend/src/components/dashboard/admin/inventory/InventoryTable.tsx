@@ -68,28 +68,30 @@ export function InventoryTable({
                 const onHand = item.stock ?? 0;
                 const reserved = item.reserved ?? 0;
                 const availableQty = Math.max(0, onHand - reserved);
-                const coverImg =
-                  item.product.images?.[0]?.url ||
-                  'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=100&auto=format&fit=crop&q=60';
+                const coverImg = item.product.images?.[0]?.url;
 
                 return (
                   <tr key={item.id} className="hover:bg-subtle/40 transition-colors">
                     <td className="px-4 py-2.5">
                       <span className="flex items-center gap-3">
-                        <img
-                          src={coverImg}
-                          alt={item.product.title}
-                          onError={(e) => {
-                            e.currentTarget.src = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=100&auto=format&fit=crop&q=60';
-                          }}
-                          className="h-10 w-8 rounded object-cover border border-line bg-subtle"
-                        />
+                        {coverImg ? (
+                          <img
+                            src={coverImg}
+                            alt={item.product.title}
+                            onError={(e) => {
+                              e.currentTarget.hidden = true;
+                            }}
+                            className="h-10 w-8 rounded object-cover border border-line bg-subtle"
+                          />
+                        ) : (
+                          <span className="h-10 w-8 rounded border border-line bg-subtle" />
+                        )}
                         <span>
                           <span className="block font-medium text-ink">
                             {item.product.title}
                           </span>
                           <span className="text-xs text-ink-muted">
-                            {[item.color, item.size].filter(Boolean).join(' / ') || 'Standard'}
+                            {[item.color, item.size].filter(Boolean).join(' / ') || '—'}
                           </span>
                         </span>
                       </span>

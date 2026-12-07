@@ -16,25 +16,14 @@ import {
 export class CustomerService {
   constructor(private readonly prisma: PrismaService) {}
 
-  // Helper to resolve tenant ID from token or fallback to active tenant
-  private async resolveTenantId(tenantId?: string): Promise<string> {
-    if (tenantId) return tenantId;
-
-    const activeTenant = await this.prisma.tenant.findFirst({
-      where: { deletedAt: null },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    if (!activeTenant) {
-      throw new ConflictException('Tenant could not be resolved.');
-    }
-
-    return activeTenant.id;
+  private resolveTenantId(tenantId?: string): string {
+    if (!tenantId) throw new ConflictException('Store context is required');
+    return tenantId;
   }
 
   // 1. GET /api/v1/owner/customers (without segment and location filters)
   async findAll(query?: QueryCustomerDto, tenantId?: string) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
 
     const where: Prisma.CustomerProfileWhereInput = {
       tenantId: resolvedTenantId,
@@ -113,7 +102,7 @@ export class CustomerService {
 
   // 2. GET /api/v1/owner/customers/:id
   async findOne(id: string, tenantId?: string) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
 
     const customer = await this.prisma.customerProfile.findFirst({
       where: {
@@ -207,7 +196,7 @@ export class CustomerService {
     dto?: UpdateCustomerStatusDto,
     tenantId?: string,
   ) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
 
     const customer = await this.prisma.customerProfile.findFirst({
       where: {
@@ -239,7 +228,7 @@ export class CustomerService {
 
   // 4. PATCH /api/v1/owner/customers/:id (without segment and district)
   async update(id: string, dto: UpdateCustomerDto, tenantId?: string) {
-    const resolvedTenantId = await this.resolveTenantId(tenantId);
+    const resolvedTenantId = this.resolveTenantId(tenantId);
 
     const customer = await this.prisma.customerProfile.findFirst({
       where: {

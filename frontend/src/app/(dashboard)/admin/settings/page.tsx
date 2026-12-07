@@ -93,17 +93,17 @@ export default function AdminSettingsPage() {
   const [pm, setPm] = useState<Record<string, boolean>>({
     bkash: false,
     nagad: false,
-    cod: true,
+    cod: false,
   });
 
   const [paymentConfig, setPaymentConfig] = useState({
     bkashNumber: '',
-    bkashType: 'Personal',
+    bkashType: '',
     bkashEnabled: false,
     nagadNumber: '',
-    nagadType: 'Personal',
+    nagadType: '',
     nagadEnabled: false,
-    codEnabled: true,
+    codEnabled: false,
   });
 
   // 2. Personal Profile Form State

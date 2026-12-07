@@ -21,6 +21,8 @@ export interface CheckoutTotals {
   discount: number;
   shipping: number;
   codFee: number;
+  tax?: number;
+  vatIncluded?: boolean;
   total: number;
 }
 
@@ -83,11 +85,13 @@ export function OrderSummarySection({
               <li key={item.key} className="flex gap-3">
                 <div className="relative z-10 shrink-0">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={product.images[0]}
-                    alt={product.title}
-                    className="h-16 w-12 rounded object-cover"
-                  />
+                  {product.images[0] && (
+                    <img
+                      src={product.images[0]}
+                      alt={product.title}
+                      className="h-16 w-12 rounded object-cover"
+                    />
+                  )}
                   <span className="absolute -right-2 -top-2 z-20 flex h-5 min-w-5 items-center justify-center rounded-full bg-ink px-1.5 text-[11px] font-semibold leading-none text-canvas shadow-sm ring-2 ring-surface">
                     {item.qty}
                   </span>
@@ -140,17 +144,17 @@ export function OrderSummarySection({
               />
             )}
             <SummaryRow
-              label={`Delivery · ${deliveryLabel}`}
-              value={
-                totals.shipping === 0 && shippingIsFree
+              label={`Delivery · ${shippingMethodName ? deliveryLabel : 'Select district'}`}
+              value={!shippingMethodName
+                ? 'Select district'
+                : totals.shipping === 0 && shippingIsFree
                   ? 'Free'
-                  : formatBDT(totals.shipping)
-              }
+                  : formatBDT(totals.shipping)}
             />
+            {!!totals.tax && <SummaryRow label={totals.vatIncluded ? 'VAT (included)' : 'VAT'} value={formatBDT(totals.tax)} />}
             {totals.codFee > 0 && (
               <SummaryRow label="COD fee" value={formatBDT(totals.codFee)} />
             )}
-            <SummaryRow label="VAT" value="Included" />
             <div className="flex justify-between border-t border-line pt-3 text-base font-semibold text-ink">
               <dt>Total</dt>
               <dd className="tabular-nums">{formatBDT(totals.total)}</dd>

@@ -2,7 +2,6 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { images } from '@/data/images';
 import { Button } from '@/components/ui/button';
 import { useStore } from '@/contexts/StoreContext';
 
@@ -14,16 +13,13 @@ export function SummerLinenSpotlight() {
     collections[2] ||
     collections[0];
 
+  if (!spotlight) return null;
+
   const otherCollections = collections
     .filter((c) => c.slug !== spotlight?.slug)
     .slice(0, 3);
 
-  const spotlightName = spotlight?.name || 'Summer Linen';
-  const spotlightDesc =
-    spotlight?.description ||
-    'Pre-washed linen and cotton voile, cut loose for the monsoon heat. Pieces that breathe, crease beautifully and only get softer.';
-  const spotlightImg = spotlight?.image || images.coord;
-  const spotlightSlug = spotlight?.slug || 'summer-linen';
+  const spotlightName = spotlight.name;
 
   return (
     <section
@@ -31,12 +27,19 @@ export function SummerLinenSpotlight() {
       aria-labelledby="col-h"
     >
       <div className="grid items-center gap-10 lg:grid-cols-2">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={spotlightImg}
-          alt={`${spotlightName} collection`}
-          className="aspect-[4/5] w-full rounded-lg object-cover border border-line shadow-sm"
-        />
+        <div className="aspect-[4/5] w-full overflow-hidden rounded-lg border border-line bg-subtle shadow-sm">
+          {spotlight.image ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={spotlight.image}
+              alt={`${spotlightName} collection`}
+              className="h-full w-full object-cover"
+              onError={(e) => {
+                e.currentTarget.hidden = true;
+              }}
+            />
+          ) : null}
+        </div>
         <div className="lg:pl-8">
           <p className="text-sm font-medium tracking-wide uppercase text-ink-muted">Collection Spotlight</p>
           <h2
@@ -45,13 +48,15 @@ export function SummerLinenSpotlight() {
           >
             {spotlightName}
           </h2>
-          <p className="mt-4 max-w-md text-ink-soft leading-relaxed">
-            {spotlightDesc}
-          </p>
+          {spotlight.description ? (
+            <p className="mt-4 max-w-md text-ink-soft leading-relaxed">
+              {spotlight.description}
+            </p>
+          ) : null}
           <Button
             className="mt-8 cursor-pointer"
             size="lg"
-            href={`/collections/${spotlightSlug}`}
+            href={`/collections/${spotlight.slug}`}
           >
             Explore {spotlightName}
           </Button>
@@ -63,12 +68,19 @@ export function SummerLinenSpotlight() {
                   href={`/collections/${c.slug}`}
                   className="group block"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={c.image || images.hero}
-                    alt={c.name}
-                    className="aspect-square w-full rounded-md object-cover object-top border border-line transition-transform duration-200 group-hover:scale-[1.03]"
-                  />
+                  <div className="aspect-square w-full overflow-hidden rounded-md border border-line bg-subtle transition-transform duration-200 group-hover:scale-[1.03]">
+                    {c.image ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.image}
+                        alt={c.name}
+                        className="h-full w-full object-cover object-top"
+                        onError={(e) => {
+                          e.currentTarget.hidden = true;
+                        }}
+                      />
+                    ) : null}
+                  </div>
                   <p className="mt-2 text-xs font-semibold text-ink group-hover:underline line-clamp-1">
                     {c.name}
                   </p>

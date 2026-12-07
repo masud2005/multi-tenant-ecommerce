@@ -19,7 +19,6 @@ import {
   Copy,
   Trash2,
 } from 'lucide-react';
-import { useStore } from '@/contexts/StoreContext';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { DataTable, type Column } from '@/components/dashboard/shared/DataTable';
 import { BulkBar } from '@/components/dashboard/shared/BulkBar';
@@ -43,7 +42,6 @@ function ProductRowActionMenu({
   onRefresh: () => void;
 }) {
   const router = useRouter();
-  const { saveProduct } = useStore();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -77,16 +75,7 @@ function ProductRowActionMenu({
 
   const handleDuplicate = () => {
     setIsOpen(false);
-    const copy = {
-      ...product,
-      id: `p${Date.now()}`,
-      title: `${product.title} (copy)`,
-      slug: `${product.slug}-copy`,
-      status: 'draft' as const,
-    };
-    saveProduct(copy);
-    router.push(`/admin/products/${copy.id}`);
-    toast.success('Duplicated as draft');
+    router.push(`/admin/products/new?duplicate=${encodeURIComponent(product.id)}`);
   };
 
   return (
@@ -152,7 +141,6 @@ function ProductRowActionMenu({
 }
 
 export default function AdminProductsPage() {
-  const { products: storeProducts, saveProduct } = useStore();
   const router = useRouter();
   const [tab, setTab] = useState<Tab>('all');
   const [q, setQ] = useState('');
@@ -164,6 +152,7 @@ export default function AdminProductsPage() {
   const [liveProducts, setLiveProducts] = useState<Product[]>([]);
   const [dbCategories, setDbCategories] = useState<CategoryResponseData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   // Fetch Products & Categories from Backend
   const loadData = useCallback(async () => {
@@ -176,12 +165,14 @@ export default function AdminProductsPage() {
 
       if (prods.status === 'fulfilled') {
         setLiveProducts(prods.value);
+        setLoadError(false);
+      } else {
+        console.error('Failed to load products from database:', prods.reason);
+        setLoadError(true);
       }
       if (catRes.status === 'fulfilled' && catRes.value?.data) {
         setDbCategories(catRes.value.data);
       }
-    } catch (err) {
-      console.error('Failed to load products from database:', err);
     } finally {
       setIsLoading(false);
     }
@@ -191,8 +182,7 @@ export default function AdminProductsPage() {
     loadData();
   }, [loadData]);
 
-  // Prioritize live products from database, fallback to store products
-  const products = liveProducts.length > 0 ? liveProducts : storeProducts;
+  const products = liveProducts;
 
   // Process Category List for Filter Dropdown
   const categoryFilterOptions = useMemo(() => {
@@ -262,14 +252,27 @@ export default function AdminProductsPage() {
       header: 'Product',
       render: (p) => (
         <span className="flex items-center gap-3">
-          <img
-            src={
-              p.images?.[0] ||
-              'https://raw.githubusercontent.com/masud2005/fashion-shop/HEAD/public/f00f02c2-3aa1-48e5-9485-304d964dcbb5.jpg'
-            }
-            alt={p.title}
-            className="h-11 w-9 rounded object-cover border border-line/60"
-          />
+          {p.images?.[0] ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={p.images[0]}
+              alt={p.title}
+              className="h-11 w-9 rounded object-cover border border-line/60"
+            />
+          ) : loadError ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-16 text-center" role="alert">
+              <p className="text-sm text-ink-muted">Products could not be loaded from the server.</p>
+              <button
+                type="button"
+                onClick={loadData}
+                className="text-sm font-medium text-ink underline underline-offset-4"
+              >
+                Try again
+              </button>
+            </div>
+          ) : (
+            <span className="h-11 w-9 rounded border border-line/60 bg-subtle" />
+          )}
           <span>
             <span className="block font-medium text-ink">{p.title}</span>
             <span className="block text-xs text-ink-muted">
@@ -529,14 +532,16 @@ export default function AdminProductsPage() {
             }
             mobileCard={(p) => (
               <div className="flex items-center gap-3">
-                <img
-                  src={
-                    p.images?.[0] ||
-                    'https://raw.githubusercontent.com/masud2005/fashion-shop/HEAD/public/f00f02c2-3aa1-48e5-9485-304d964dcbb5.jpg'
-                  }
-                  alt={p.title}
-                  className="h-12 w-10 rounded object-cover"
-                />
+                {p.images?.[0] ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={p.images[0]}
+                    alt={p.title}
+                    className="h-12 w-10 rounded object-cover"
+                  />
+                ) : (
+                  <span className="h-12 w-10 rounded bg-subtle" />
+                )}
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-ink truncate">{p.title}</p>
                   <p className="text-xs text-ink-muted">

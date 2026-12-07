@@ -4,7 +4,7 @@ import type { Order } from '@/types/commerce';
 import { fulfillmentSteps, stepIndex } from '@/utils/status';
 import { cn } from '@/utils/cn';
 
-export function OrderProgress({ order }: { order: Order }) {
+export function OrderProgress({ order }: { order: Pick<Order, 'status'> }) {
   if (['cancelled', 'failed', 'pending_payment'].includes(order.status))
     return null;
   const current = stepIndex(order.status);

@@ -272,7 +272,12 @@ export default function AdminMediaPage() {
           open={!!active}
           onClose={() => setActiveId(null)}
           title={active?.name ?? ''}
-          subtitle={active && `${active.dimensions || active.dims || 'Standard'} · ${active.size}`}
+          subtitle={
+            active
+              ? [active.dimensions || active.dims, active.size].filter(Boolean).join(' · ') ||
+                undefined
+              : undefined
+          }
           footer={
             active && (
               <div className="flex justify-between gap-2 w-full">

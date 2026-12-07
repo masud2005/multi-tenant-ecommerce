@@ -1,3 +1,4 @@
+import { headers } from 'next/headers';
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
@@ -18,8 +19,8 @@ const fraunces = localFont({
 
 export async function generateMetadata(): Promise<Metadata> {
   const backendUrl =
-    process.env.NEXT_PUBLIC_API_URL ||
     process.env.INTERNAL_API_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
     'http://localhost:5000/api/v1';
 
   let storeName = '';
@@ -31,7 +32,8 @@ export async function generateMetadata(): Promise<Metadata> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(`${backendUrl}/customer/store-info`, {
-      next: { revalidate: 30 },
+      cache: 'no-store',
+      headers: { 'x-store-domain': (await headers()).get('host') || 'invalid-host' },
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -101,38 +103,6 @@ export default function RootLayout({
       className={`${inter.variable} ${fraunces.variable} font-sans h-full antialiased`}
       suppressHydrationWarning
     >
-      <head>
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `
-              try {
-                var css = localStorage.getItem('tanti_theme_css');
-                if (css) {
-                  var snap = JSON.parse(css);
-                  var root = document.documentElement;
-                  if (snap.dark) root.classList.add('dark');
-                  else root.classList.remove('dark');
-                  if (snap.style) root.setAttribute('data-theme-style', snap.style);
-                  if (snap.card) root.setAttribute('data-card-style', snap.card);
-                  if (snap.vars) {
-                    Object.keys(snap.vars).forEach(function (key) {
-                      root.style.setProperty(key, snap.vars[key]);
-                    });
-                  }
-                } else {
-                  var s = localStorage.getItem('tanti_theme_settings');
-                  if (s) {
-                    var p = JSON.parse(s);
-                    if (p.colorMode === 'dark') document.documentElement.classList.add('dark');
-                    else document.documentElement.classList.remove('dark');
-                    if (p.themeStyle) document.documentElement.setAttribute('data-theme-style', p.themeStyle);
-                  }
-                }
-              } catch (e) {}
-            `,
-          }}
-        />
-      </head>
       <body className="min-h-full flex flex-col bg-canvas text-ink font-sans text-base antialiased">
         <TenantProvider>
           <ThemeProvider>

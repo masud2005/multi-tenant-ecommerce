@@ -34,6 +34,7 @@ model TenantTheme {
   fontBody       String      @default("Inter")
   borderRadius   String      @default("0.5rem")
   cardStyle      String      @default("portrait-hover")
+  themeStyle     String?
   customCss      String?     @db.Text
 
   createdAt      DateTime    @default(now())

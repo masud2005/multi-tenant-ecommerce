@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsOptional, IsString } from 'class-validator';
+import { IsIn, IsOptional, IsString } from 'class-validator';
 
 export class UpdateThemeDto {
   @ApiProperty({ example: 'My Custom Theme Updated', required: false })
@@ -56,6 +56,10 @@ export class UpdateThemeDto {
   @IsString()
   @IsOptional()
   cardStyle?: string;
+
+  @IsIn(['solid', 'gradient'])
+  @IsOptional()
+  themeStyle?: string;
 
   @ApiProperty({ example: '/* custom css */', required: false })
   @IsString()

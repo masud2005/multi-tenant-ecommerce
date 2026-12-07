@@ -1,6 +1,6 @@
-export type TenantPlan = 'starter' | 'growth' | 'enterprise';
+export type TenantPlan = 'starter' | 'growth' | 'enterprise' | 'unknown';
 
-export type TenantPlanState = 'active' | 'trial' | 'past_due' | 'suspended';
+export type TenantPlanState = 'active' | 'trial' | 'past_due' | 'suspended' | 'unknown';
 
 export interface TenantCurrency {
   code: string;
@@ -37,6 +37,7 @@ export interface TenantContact {
 }
 
 export interface Tenant {
+  landingConfig?: unknown;
   id: string;
   slug: string;
   name: string;
@@ -69,6 +70,10 @@ export interface Tenant {
     tiktok?: string;
   };
   settings?: {
+    flags?: { vatRate?: number | string; vatIncl?: boolean; vatShip?: boolean; guest?: boolean };
+    vatRate?: number | string;
+    vatIncluded?: boolean;
+    guestCheckout?: boolean;
     trustPoints?: { title: string; body: string }[];
     authPage?: unknown;
     shipping?: unknown;
@@ -91,9 +96,9 @@ export interface Tenant {
   shipping?: {
     insideDhaka: number;
     outsideDhaka: number;
-    freeDeliveryThreshold: number;
-    insideDhakaEst: string;
-    outsideDhakaEst: string;
+    freeDeliveryThreshold?: number;
+    insideDhakaEst?: string;
+    outsideDhakaEst?: string;
     pickup: boolean;
-  };
+  } | null;
 }

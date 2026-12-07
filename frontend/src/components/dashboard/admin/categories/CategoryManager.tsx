@@ -10,7 +10,6 @@ import { CategoryTree } from './CategoryTree';
 import { CategoryDetailPanel } from './CategoryDetailPanel';
 import { productService } from '@/services/product-service';
 import { categoryService } from '@/services/category-service';
-import { images } from '@/data/images';
 import type { CategoryItemData } from '@/types/commerce';
 import type { Product } from '@/types/product';
 
@@ -46,7 +45,7 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
           return {
             key: c.slug || c.id,
             name: c.name,
-            image: c.image || images.kurta,
+            image: c.image || '',
             blurb: c.description || '',
             subcategories: subs,
             parentKey: c.parentId || undefined,

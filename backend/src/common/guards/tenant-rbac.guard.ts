@@ -46,17 +46,7 @@ export class TenantRbacGuard implements CanActivate {
     }
 
     // 2. Resolve current store context
-    const currentTenantId = [
-      request.tenantId,
-      request.headers['x-tenant-id'],
-      user.tenantId,
-      user.tenantMemberships?.[0]?.tenantId,
-    ]
-      .flat()
-      .find(
-        (value): value is string =>
-          typeof value === 'string' && value.length > 0,
-      );
+    const currentTenantId = user.tenantId;
 
     if (!currentTenantId) {
       throw new ForbiddenException('Store context not found in request');

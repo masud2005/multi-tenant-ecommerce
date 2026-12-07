@@ -8,6 +8,8 @@ import {
   Patch,
   Post,
   UseGuards,
+  Req,
+  Header,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -20,7 +22,10 @@ import { CreateThemeDto } from '../dto/create-theme.dto';
 import { UpdateThemeDto } from '../dto/update-theme.dto';
 import { PublishThemeDto } from '../dto/publish-theme.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
-import { OptionalJwtAuthGuard } from '../../../../common/guards/optional-jwt-auth.guard';
+import { TenantRbacGuard } from '../../../../common/guards/tenant-rbac.guard';
+import { RbacPermission } from '../../../../common/decorators/rbac.decorator';
+import { UpdateLandingDto } from '../dto/update-landing.dto';
+import type { StoreRequest } from '../../../../common/guards/store-domain.guard';
 import {
   CurrentUser,
   type AuthUser,
@@ -33,7 +38,7 @@ export class ThemeController {
 
   // GET /owner/theme - returns live theme and all themes for the owner tenant
   @Get()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get current tenant themes and version history' })
@@ -47,7 +52,7 @@ export class ThemeController {
 
   // GET /owner/theme/live - public storefront endpoint for active live theme
   @Get('live')
-  @UseGuards(OptionalJwtAuthGuard)
+  @Header('Cache-Control', 'no-store')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Get currently active live theme for the storefront (public)',
@@ -56,14 +61,23 @@ export class ThemeController {
     status: 200,
     description: 'Live theme retrieved successfully',
   })
-  async getLiveTheme(@CurrentUser() user?: AuthUser) {
-    const tenantId = user?.tenantId;
-    return this.themeService.getLiveTheme(tenantId);
+  async getLiveTheme(@Req() request: StoreRequest) {
+    return this.themeService.getLiveTheme(request.storeTenantId);
+  }
+
+  @Patch('landing')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @RbacPermission('theme', 'update')
+  async updateLanding(
+    @Body() dto: UpdateLandingDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.themeService.updateLanding(user.tenantId, dto.config);
   }
 
   // GET /owner/theme/:id - returns single theme details by ID
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get single theme details' })
@@ -77,7 +91,8 @@ export class ThemeController {
 
   // POST /owner/theme - creates a new draft theme
   @Post()
-  @UseGuards(JwtAuthGuard)
+  @RbacPermission('theme', 'update')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a new draft theme' })
@@ -88,7 +103,8 @@ export class ThemeController {
 
   // PATCH /owner/theme/:id - saves draft changes to design tokens and brand settings
   @Patch(':id')
-  @UseGuards(JwtAuthGuard)
+  @RbacPermission('theme', 'update')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -105,7 +121,8 @@ export class ThemeController {
 
   // POST /owner/theme/:id/publish - publishes theme draft live and creates version snapshot
   @Post(':id/publish')
-  @UseGuards(JwtAuthGuard)
+  @RbacPermission('theme', 'update')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Publish theme live to storefront' })
@@ -120,7 +137,8 @@ export class ThemeController {
 
   // POST /owner/theme/:id/restore/:versionId - restores theme tokens and sections from past version
   @Post(':id/restore/:versionId')
-  @UseGuards(JwtAuthGuard)
+  @RbacPermission('theme', 'update')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Restore theme from a past version snapshot' })

@@ -6,75 +6,67 @@ import { wishlistService, type WishlistItemResponse } from '@/services';
 import { getAuthToken } from '@/services/auth/auth.storage';
 import type { Product } from '@/types/commerce';
 import type { User } from './types';
-import { load, loadWishlist } from './utils';
-
-interface WishlistVariantRaw {
-  id?: string;
-  sku?: string;
-  color?: string;
-  size?: string;
-  price?: number | string;
-  salePrice?: number | string | null;
-  stock?: number | string;
-  reserved?: number | string;
-}
 
 function mapWishlistProductToDomain(item: WishlistItemResponse): Product {
   const p = item.product;
-  const imageUrls =
-    Array.isArray(p.images) && p.images.length > 0
-      ? p.images.map((img) => (typeof img === 'string' ? img : img.url || ''))
-      : [p.coverImage || '/placeholder.png'];
-
-  const variants =
-    Array.isArray(p.variants) && p.variants.length > 0
-      ? p.variants.map((v) => ({
-          id: v.id || `${p.id}-v1`,
-          sku: v.sku || '',
-          color: v.color || 'Standard',
-          size: v.size || 'Free Size',
-          price: Number(v.price ?? p.price),
-          salePrice: v.salePrice ? Number(v.salePrice) : undefined,
-          stock: Number(v.stock ?? p.totalStock ?? 10),
-          reserved: Number(v.reserved ?? 0),
-          enabled: true,
-        }))
-      : [
-          {
-            id: `${p.id}-default`,
-            sku: 'TN-DEFAULT',
-            color: p.availableColors?.[0] || 'Standard',
-            size: p.availableSizes?.[0] || 'Free Size',
-            price: Number(p.price || 0),
-            salePrice: p.salePrice ? Number(p.salePrice) : undefined,
-            stock: Number(p.totalStock ?? 10),
-            reserved: 0,
-            enabled: true,
-          },
-        ];
+  const imageUrls = Array.isArray(p.images)
+    ? p.images.map((image) => image.url).filter((url) => Boolean(url?.trim()))
+    : [];
+  const rawVariants = Array.isArray(p.variants) ? p.variants : [];
+  const variants = rawVariants.map((variant) => ({
+    id: variant.id || '',
+    sku: variant.sku || '',
+    color: variant.color || '',
+    size: variant.size || '',
+    price: Number(variant.price),
+    salePrice:
+      variant.salePrice !== null && variant.salePrice !== undefined
+        ? Number(variant.salePrice)
+        : undefined,
+    stock: Number(variant.stock ?? 0),
+    reserved: Number(variant.reserved ?? 0),
+    enabled: true,
+  }));
+  const colors = rawVariants.reduce<Array<{ name: string; hex: string }>>((result, variant) => {
+    if (
+      variant.color &&
+      variant.colorHex &&
+      !result.some((color) => color.name === variant.color)
+    ) {
+      result.push({ name: variant.color, hex: variant.colorHex });
+    }
+    return result;
+  }, []);
+  const sizes = Array.isArray(p.availableSizes)
+    ? p.availableSizes
+    : variants.map((variant) => variant.size).filter(Boolean);
+  const rawStatus = p.status?.toLowerCase();
+  const status =
+    rawStatus === 'published' || rawStatus === 'archived' ? rawStatus : 'draft';
 
   return {
     id: p.id,
-    slug: p.slug || p.id,
-    title: p.title || 'Product',
-    brand: typeof p.brand === 'object' ? p.brand?.name || 'Tanti Studio' : p.brand || 'Tanti Studio',
-    category: typeof p.category === 'object' ? p.category?.slug || p.category?.name || 'women' : p.category || 'women',
+    slug: p.slug,
+    title: p.title,
+    brand: typeof p.brand === 'object' ? p.brand?.name || '' : p.brand || '',
+    category: p.category?.slug || p.category?.name || '',
     subcategory: p.subcategory?.name || '',
     collections: [],
     tags: [],
     images: imageUrls,
-    price: Number(p.price || 0),
-    salePrice: p.salePrice ? Number(p.salePrice) : undefined,
+    price: Number(p.price),
+    salePrice:
+      p.salePrice !== null && p.salePrice !== undefined ? Number(p.salePrice) : undefined,
     cost: 0,
-    rating: Number(p.rating || 5),
-    reviewCount: Number(p.reviewCount || 0),
+    rating: Number(p.rating),
+    reviewCount: Number(p.reviewCount),
     sold: 0,
-    createdAt: item.savedAt || new Date().toISOString(),
-    status: 'published',
+    createdAt: p.createdAt || '',
+    status,
     shortDescription: p.shortDescription || '',
-    description: p.shortDescription || '',
-    colors: (p.availableColors || ['Standard']).map((c: string) => ({ name: c, hex: '#000000' })),
-    sizes: p.availableSizes && p.availableSizes.length > 0 ? p.availableSizes : ['Free Size'],
+    description: p.description || '',
+    colors,
+    sizes,
     variants,
     specs: [],
     weightGrams: 0,
@@ -86,29 +78,10 @@ function mapWishlistProductToDomain(item: WishlistItemResponse): Product {
 }
 
 export function useStoreWishlist(user: User | null) {
-  // Initialize immediately from localStorage so wishlist never flashes empty on page refresh
-  const [wishlist, setWishlist] = useState<string[]>(() => loadWishlist());
-  const [wishlistProducts, setWishlistProducts] = useState<Product[]>(() =>
-    load<Product[]>('tanti.wishlist_products', [])
-  );
-  const [isWishlistLoading, setIsWishlistLoading] = useState<boolean>(false);
-
-  // Keep localStorage continuously in sync with current wishlist state
-  useEffect(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('tanti.wishlist', JSON.stringify(wishlist));
-      }
-    } catch {}
-  }, [wishlist]);
-
-  useEffect(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('tanti.wishlist_products', JSON.stringify(wishlistProducts));
-      }
-    } catch {}
-  }, [wishlistProducts]);
+  const [wishlist, setWishlist] = useState<string[]>([]);
+  const [wishlistProducts, setWishlistProducts] = useState<Product[]>([]);
+  const [isWishlistLoading, setIsWishlistLoading] = useState(false);
+  const [wishlistLoadError, setWishlistLoadError] = useState(false);
 
   // Always fresh fetch function from backend database
   const loadWishlistFromBackend = useCallback(async () => {
@@ -116,32 +89,31 @@ export function useStoreWishlist(user: User | null) {
     if (!token || !user?.id) {
       setWishlist([]);
       setWishlistProducts([]);
+      setWishlistLoadError(false);
       return;
     }
 
     setIsWishlistLoading(true);
+    setWishlistLoadError(false);
     try {
       const res = await wishlistService.getWishlist();
-      if (res?.data && Array.isArray(res.data)) {
-        const dbWishlistIds = res.data
-          .map((item) => item.product?.id)
-          .filter(Boolean) as string[];
-        const dbProducts = res.data
-          .filter((item) => item.product?.id)
-          .map((item) => mapWishlistProductToDomain(item));
-
-        setWishlist(dbWishlistIds);
-        setWishlistProducts(dbProducts);
-
-        try {
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('tanti.wishlist', JSON.stringify(dbWishlistIds));
-            localStorage.setItem('tanti.wishlist_products', JSON.stringify(dbProducts));
-          }
-        } catch {}
+      if (!Array.isArray(res?.data)) {
+        throw new Error('Wishlist response did not contain an item list');
       }
+      const dbWishlistIds = res.data
+        .map((item) => item.product?.id)
+        .filter(Boolean) as string[];
+      const dbProducts = res.data
+        .filter((item) => item.product?.id)
+        .map((item) => mapWishlistProductToDomain(item));
+
+      setWishlist(dbWishlistIds);
+      setWishlistProducts(dbProducts);
     } catch (err) {
-      console.warn('Failed to load wishlist from server on load:', err);
+      console.error('Failed to load wishlist from server:', err);
+      setWishlist([]);
+      setWishlistProducts([]);
+      setWishlistLoadError(true);
     } finally {
       setIsWishlistLoading(false);
     }
@@ -152,15 +124,9 @@ export function useStoreWishlist(user: User | null) {
     if (user?.id) {
       loadWishlistFromBackend();
     } else {
-      // User is logged out: clear wishlist state and cache
+      // User is logged out: clear wishlist state
       setWishlist([]);
       setWishlistProducts([]);
-      try {
-        if (typeof window !== 'undefined') {
-          localStorage.removeItem('tanti.wishlist');
-          localStorage.removeItem('tanti.wishlist_products');
-        }
-      } catch {}
     }
   }, [user?.id, loadWishlistFromBackend]);
 
@@ -208,6 +174,7 @@ export function useStoreWishlist(user: User | null) {
     wishlist,
     wishlistProducts,
     isWishlistLoading,
+    wishlistLoadError,
     loadWishlistFromBackend,
     setWishlist,
     toggleWishlist,

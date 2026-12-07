@@ -74,6 +74,7 @@ export interface StoreContextValue {
   clearCart: () => void;
   wishlistProducts?: Product[];
   isWishlistLoading?: boolean;
+  wishlistLoadError?: boolean;
   refreshWishlist?: () => Promise<void>;
   toggleWishlist: (productId: string) => void;
   toggleCompare: (productId: string) => void;

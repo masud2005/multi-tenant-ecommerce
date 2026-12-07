@@ -73,6 +73,13 @@ Before getting started, make sure you have the following installed:
    npm run start:prod
    ```
 
+## Database Seeding
+
+Run seeds explicitly with `npm run prisma:seed`; application startup and production migrations do not run the seed script.
+
+- `SEED_DEMO_DATA=false` (default) skips all demo catalog, customer, order, and content data. Admin seeding requires explicit `OWNER_EMAIL`, `OWNER_NAME`, `OWNER_TENANT_SLUG`, and an `OWNER_PASSWORD` of at least 12 characters, plus an existing tenant in every environment; it never creates sample tenant/contact/shipping data.
+- `SEED_DEMO_DATA=true` additionally runs the demo category, brand, collection, product, customer, discount, order, content, and notification-template seeds. Do not enable this for a production database.
+
 ## 📖 API Documentation
 
 Once the server is running, the Swagger API documentation will be available at:

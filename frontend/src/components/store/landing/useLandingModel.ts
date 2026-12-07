@@ -100,8 +100,7 @@ export function useLandingModel(config?: LandingConfig) {
   return useMemo(() => {
     // 1. Dynamic Published Products (Server-only)
     const published = products.filter((product) => product.status === 'published');
-    const catalog = published.length > 0 ? published : products;
-    const picks = [...catalog]
+    const picks = [...published]
       .sort((a, b) => (b.sold || 0) - (a.sold || 0))
       .slice(0, 4);
 

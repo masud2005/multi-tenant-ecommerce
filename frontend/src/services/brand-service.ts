@@ -16,8 +16,8 @@ export const brandService = {
   },
 
   // Get single brand details
-  async getBrandBySlugOrId(idOrSlug: string): Promise<ApiResponse<BrandResponseData>> {
-    return await apiClient.get<ApiResponse<BrandResponseData>>(`/owner/brands/${idOrSlug}`);
+  async getBrandBySlugOrId(idOrSlug: string, storefront = false): Promise<ApiResponse<BrandResponseData>> {
+    return await apiClient.get<ApiResponse<BrandResponseData>>(`${storefront ? '/customer/catalog/brands' : '/owner/brands'}/${encodeURIComponent(idOrSlug)}`);
   },
 
   // Create brand (multipart form data or JSON)

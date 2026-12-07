@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import type { LandingConfig } from '@/lib/landing-config';
 import { LandingSections } from './LandingSections';
 import { useLandingConfig } from './useLandingConfig';
@@ -15,6 +14,5 @@ export function LandingRenderer({ config }: { config?: LandingConfig }) {
 }
 
 export function LandingHome() {
-  const { config } = useLandingConfig();
-  return <LandingRenderer config={config} />;
+  return <LandingRenderer />;
 }

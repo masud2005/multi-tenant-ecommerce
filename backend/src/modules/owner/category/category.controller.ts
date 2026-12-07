@@ -24,7 +24,7 @@ import { CategoryService } from './category.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
-import { OptionalJwtAuthGuard } from '../../../common/guards/optional-jwt-auth.guard';
+import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import {
@@ -69,7 +69,7 @@ export class CategoryController {
   }
 
   @Get()
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Get all categories for owner tenant or public storefront',
@@ -83,7 +83,7 @@ export class CategoryController {
   }
 
   @Get(':idOrSlug')
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get single category details by ID or Slug' })
   @ApiResponse({

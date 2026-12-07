@@ -13,7 +13,10 @@ export interface WishlistProductData {
   id: string;
   title: string;
   slug: string;
+  status?: string;
+  createdAt?: string;
   shortDescription?: string;
+  description?: string | null;
   price: number;
   salePrice: number | null;
   preorder: boolean;
@@ -34,6 +37,7 @@ export interface WishlistProductData {
     id?: string;
     sku?: string;
     color?: string;
+    colorHex?: string | null;
     size?: string;
     price?: number | string;
     salePrice?: number | string | null;

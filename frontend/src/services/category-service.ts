@@ -32,15 +32,16 @@ export const categoryService = {
   },
 
   // Get all categories for tenant
-  async getCategories(): Promise<ApiResponse<CategoryResponseData[]>> {
-    return await apiClient.get<ApiResponse<CategoryResponseData[]>>('/owner/categories');
+  async getCategories(storefront = false): Promise<ApiResponse<CategoryResponseData[]>> {
+    return apiClient.get<ApiResponse<CategoryResponseData[]>>(storefront ? '/customer/catalog/categories' : '/owner/categories');
   },
 
   // Get single category details
   async getCategoryBySlugOrId(
     idOrSlug: string,
+    storefront = false,
   ): Promise<ApiResponse<CategoryResponseData>> {
-    return await apiClient.get<ApiResponse<CategoryResponseData>>(`/owner/categories/${idOrSlug}`);
+    return apiClient.get<ApiResponse<CategoryResponseData>>(`${storefront ? '/customer/catalog/categories' : '/owner/categories'}/${encodeURIComponent(idOrSlug)}`);
   },
 
   // Delete a category
