@@ -478,8 +478,8 @@ export class ChatService {
       where.status = status;
     }
 
-    const [total, conversations, totalUnread, statusGroups] =
-      await Promise.all([
+    const [total, conversations, totalUnread, statusGroups] = await Promise.all(
+      [
         this.prisma.conversation.count({ where }),
         this.prisma.conversation.findMany({
           where,
@@ -504,7 +504,8 @@ export class ChatService {
           where: countWhere,
           _count: { _all: true },
         }),
-      ]);
+      ],
+    );
 
     const statusCounts: Record<string, number> = {
       all: 0,

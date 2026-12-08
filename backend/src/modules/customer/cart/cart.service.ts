@@ -1,3 +1,4 @@
+import { StockService } from '../../../shared/stock/stock.service';
 import {
   Injectable,
   NotFoundException,
@@ -11,7 +12,10 @@ import { ResponseHelper } from '../../../common/helpers/response.helper';
 
 @Injectable()
 export class CartService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly stock: StockService,
+  ) {}
 
   /**
    * Helper to dynamically resolve target tenant for customer or guest
@@ -216,6 +220,9 @@ export class CartService {
       return ResponseHelper.success(null, 'Cart not found');
     }
 
+    // Pre-order applies only when the store has pre-orders switched on
+    const preordersOn = await this.stock.preordersEnabled(cart.tenantId);
+
     // সাবটোটাল ও আইটেম সংখ্যা হিসাব
     let subtotal = 0;
     let totalItemsCount = 0;
@@ -239,16 +246,19 @@ export class CartService {
         totalItemsCount += item.qty;
       }
 
+      const preorder = preordersOn && item.product.preorder;
       return {
         ...item,
+        product: { ...item.product, preorder },
+        variant: item.variant
+          ? { ...item.variant, stock: Math.max(0, item.variant.stock) }
+          : item.variant,
         unitPrice,
         lineTotal,
         availableStock,
-        isOutOfStock: !item.product.preorder && availableStock === 0,
+        isOutOfStock: !preorder && availableStock === 0,
         isLimitedStock:
-          !item.product.preorder &&
-          availableStock > 0 &&
-          item.qty > availableStock,
+          !preorder && availableStock > 0 && item.qty > availableStock,
       };
     });
 
@@ -297,7 +307,10 @@ export class CartService {
       throw new NotFoundException('Selected product variant is not available');
     }
 
-    const isPreorder = variant.product?.preorder || false;
+    const isPreorder = await this.stock.isPreorderActive(
+      targetTenantId,
+      variant.product?.preorder || false,
+    );
     const availableStock = Math.max(0, variant.stock - variant.reserved);
 
     if (!isPreorder && availableStock <= 0) {
@@ -434,7 +447,10 @@ export class CartService {
           'Selected product variant is not available',
         );
       }
-      const isPreorder = existingItem.product.preorder;
+      const isPreorder = await this.stock.isPreorderActive(
+        targetTenantId,
+        existingItem.product.preorder,
+      );
       const availableStock = Math.max(0, variant.stock - variant.reserved);
 
       if (!isPreorder && newQty > availableStock) {

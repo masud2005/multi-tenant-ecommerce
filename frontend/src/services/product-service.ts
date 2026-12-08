@@ -51,6 +51,7 @@ interface BackendProduct {
   isNew?: boolean;
   isBestseller?: boolean;
   preorder?: boolean;
+  preorderNote?: string | null;
   weightGrams?: number | string;
   barcode?: string | null;
 }
@@ -141,6 +142,7 @@ export function mapBackendProductToFrontend(item: BackendProduct): Product {
     isNew: Boolean(item.isNew),
     isBestseller: Boolean(item.isBestseller),
     preorder: Boolean(item.preorder),
+    preorderNote: item.preorderNote || undefined,
     weightGrams: Number(item.weightGrams || 0),
     barcode: item.barcode || '',
   };

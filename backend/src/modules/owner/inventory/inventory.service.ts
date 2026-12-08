@@ -1,3 +1,7 @@
+import {
+  StockEffects,
+  StockService,
+} from '../../../shared/stock/stock.service';
 import { Prisma } from '../../../../prisma/generated/client';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -17,7 +21,10 @@ const DEFAULT_LOW_STOCK_THRESHOLD = 5;
 
 @Injectable()
 export class InventoryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly stock: StockService,
+  ) {}
 
   // Fetch inventory stock overview and dashboard metrics
   async getOverview(query?: QueryInventoryDto, tenantId?: string) {
@@ -74,7 +81,8 @@ export class InventoryService {
     // Low = on hand above zero and at or below the variant's own threshold
     // (default 5), matching the lowStockCount stat card.
     if (query?.stockStatus === InventoryStockFilter.OUT) {
-      where.stock = 0;
+      // Includes variants below zero (units owed to pre-orders)
+      where.stock = { lte: 0 };
     } else if (query?.stockStatus === InventoryStockFilter.LOW) {
       where.AND = [
         {
@@ -199,17 +207,19 @@ export class InventoryService {
         totalStockValue: Prisma.Decimal | number | string | null;
         lowStockCount: bigint | number | null;
         outOfStockCount: bigint | number | null;
+        preorderedUnits: bigint | number | null;
       }>
     >`
       SELECT
         COUNT(*) AS "totalVariants",
-        COALESCE(SUM(v."stock"), 0) AS "totalStock",
-        COALESCE(SUM(v."stock" * COALESCE(p."cost", 0)), 0) AS "totalStockValue",
+        COALESCE(SUM(GREATEST(v."stock", 0)), 0) AS "totalStock",
+        COALESCE(SUM(GREATEST(v."stock", 0) * COALESCE(p."cost", 0)), 0) AS "totalStockValue",
         COUNT(*) FILTER (
-          WHERE v."stock" <> 0
+          WHERE v."stock" > 0
             AND v."stock" <= COALESCE(v."lowStockThreshold", ${DEFAULT_LOW_STOCK_THRESHOLD})
         ) AS "lowStockCount",
-        COUNT(*) FILTER (WHERE v."stock" = 0) AS "outOfStockCount"
+        COUNT(*) FILTER (WHERE v."stock" <= 0) AS "outOfStockCount",
+        COALESCE(SUM(GREATEST(-v."stock", 0)), 0) AS "preorderedUnits"
       FROM product_variants v
       INNER JOIN products p ON p."id" = v."productId"
       WHERE v."deletedAt" IS NULL
@@ -223,6 +233,8 @@ export class InventoryService {
       totalStockValue: Number(r?.totalStockValue ?? 0),
       lowStockCount: Number(r?.lowStockCount ?? 0),
       outOfStockCount: Number(r?.outOfStockCount ?? 0),
+      // Units sold as pre-orders that are still waiting for stock
+      preorderedUnits: Number(r?.preorderedUnits ?? 0),
     };
   }
 
@@ -352,57 +364,61 @@ export class InventoryService {
       throw new NotFoundException('Product variant');
     }
 
-    const stockBefore = variant.stock;
-    let stockAfter: number;
-    let change: number;
-
-    if (dto.type === StockAdjustmentType.ADD) {
-      change = dto.quantity;
-      stockAfter = stockBefore + change;
-    } else if (dto.type === StockAdjustmentType.SUBTRACT) {
-      if (stockBefore < dto.quantity) {
-        throw new BadRequestException(
-          `Cannot reduce ${dto.quantity} items. Available stock is only ${stockBefore}.`,
-        );
-      }
-      change = -dto.quantity;
-      stockAfter = stockBefore + change;
-    } else if (dto.type === StockAdjustmentType.SET) {
-      stockAfter = dto.quantity;
-      change = stockAfter - stockBefore;
-    } else {
+    if (
+      ![
+        StockAdjustmentType.ADD,
+        StockAdjustmentType.SUBTRACT,
+        StockAdjustmentType.SET,
+      ].includes(dto.type)
+    ) {
       throw new BadRequestException('Invalid adjustment type');
     }
 
-    // ২. ট্রানজেকশনের মাধ্যমে স্টক আপডেট ও অডিট মুভমেন্ট লগ তৈরি
+    // ২. Row-locked change through the central stock service: written to the
+    // ledger, and new stock fills waiting pre-orders first (oldest first).
+    const stockEffects = new StockEffects();
     const result = await this.prisma.$transaction(async (tx) => {
-      const updatedVariant = await tx.productVariant.update({
-        where: { id: variant.id },
-        data: {
-          stock: stockAfter,
-          version: { increment: 1 },
-        },
-      });
+      let delta: number | undefined;
+      let setTo: number | undefined;
+      if (dto.type === StockAdjustmentType.ADD) {
+        delta = dto.quantity;
+      } else if (dto.type === StockAdjustmentType.SUBTRACT) {
+        delta = -dto.quantity;
+      } else {
+        // "Set" is the physical count on the shelf. Units owed to waiting
+        // pre-orders are already sold, so sellable stock = count - owed.
+        const owed = await this.stock.openBackorders(tx, variant.id);
+        setTo = dto.quantity - owed;
+      }
 
-      const movement = await tx.stockMovement.create({
-        data: {
+      const { after } = await this.stock.change(
+        tx,
+        {
           tenantId: targetTenantId,
           variantId: variant.id,
-          change,
-          stockBefore,
-          stockAfter,
+          delta,
+          setTo,
           reason: dto.reason,
           ref: dto.ref || null,
           note: dto.note || null,
           by: actor || 'Store Owner',
+          requireAvailable: dto.type === StockAdjustmentType.SUBTRACT,
+          unavailableMessage: `Cannot reduce ${dto.quantity} items. Only ${Math.max(0, variant.stock)} on hand.`,
         },
-      });
+        stockEffects,
+      );
 
-      return {
-        variant: updatedVariant,
-        movement,
-      };
+      const updatedVariant = await tx.productVariant.findUniqueOrThrow({
+        where: { id: variant.id },
+      });
+      const movement = await tx.stockMovement.findFirst({
+        where: { variantId: variant.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      return { variant: updatedVariant, movement, stockAfter: after };
     });
+    this.stock.flushLater(stockEffects);
+    const stockAfter = result.stockAfter;
 
     return ResponseHelper.success(
       result,

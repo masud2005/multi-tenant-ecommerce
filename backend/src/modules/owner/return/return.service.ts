@@ -1,3 +1,7 @@
+import {
+  StockEffects,
+  StockService,
+} from '../../../shared/stock/stock.service';
 import { Prisma } from '../../../../prisma/generated/client';
 import type { AuthUser } from '../../../common/decorators/current-user.decorator';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
@@ -21,6 +25,7 @@ export class ReturnService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationService: NotificationService,
+    private readonly stock: StockService,
   ) {}
 
   // Helper to resolve tenant ID from token or fallback to active tenant
@@ -305,6 +310,7 @@ export class ReturnService {
       existing.status !== ReturnStatus.REFUNDED &&
       existing.status !== ReturnStatus.EXCHANGED;
 
+    const stockEffects = new StockEffects();
     const updatedReturn = await this.prisma.$transaction(async (tx) => {
       // Auto-restock sellable inventory when returned goods are received (no admin toggle)
       if (shouldAutoRestock) {
@@ -318,82 +324,75 @@ export class ReturnService {
         });
 
         if (!alreadyRestocked) {
-          const orderItems = await tx.orderItem.findMany({
-            where: { orderId: existing.orderId },
+          const order = await tx.order.findUnique({
+            where: { id: existing.orderId },
             select: {
               id: true,
-              variantId: true,
-              title: true,
-              size: true,
-              color: true,
-              qty: true,
+              number: true,
+              tenantId: true,
+              items: {
+                select: {
+                  id: true,
+                  productId: true,
+                  variantId: true,
+                  title: true,
+                  size: true,
+                  color: true,
+                  qty: true,
+                  restockedQty: true,
+                  backorderedQty: true,
+                },
+              },
             },
           });
           const returnItems = await tx.returnItem.findMany({
             where: { returnRequestId: existing.id },
           });
 
-          const norm = (v?: string | null) => (v || '').trim().toLowerCase();
-          const remainingByOrderItem = new Map(
-            orderItems.map((oi) => [oi.id, oi.qty]),
-          );
-
-          for (const retItem of returnItems) {
-            if (retItem.qty <= 0) continue;
-
-            const candidates = orderItems.filter(
-              (oi) =>
-                !!oi.variantId &&
-                (remainingByOrderItem.get(oi.id) || 0) > 0 &&
-                norm(oi.title) === norm(retItem.title),
+          if (order) {
+            // Match each returned line to an order line (title, then size/color)
+            const norm = (v?: string | null) => (v || '').trim().toLowerCase();
+            const remainingByOrderItem = new Map(
+              order.items.map((oi) => [oi.id, oi.qty - oi.restockedQty]),
             );
-            const match =
-              candidates.find(
+            const quantities = new Map<string, number>();
+
+            for (const retItem of returnItems) {
+              if (retItem.qty <= 0) continue;
+              const candidates = order.items.filter(
                 (oi) =>
-                  norm(oi.size) === norm(retItem.size) &&
-                  norm(oi.color) === norm(retItem.color),
-              ) || candidates[0];
+                  !!oi.variantId &&
+                  (remainingByOrderItem.get(oi.id) || 0) > 0 &&
+                  norm(oi.title) === norm(retItem.title),
+              );
+              const match =
+                candidates.find(
+                  (oi) =>
+                    norm(oi.size) === norm(retItem.size) &&
+                    norm(oi.color) === norm(retItem.color),
+                ) || candidates[0];
+              if (!match) continue;
 
-            if (!match?.variantId) continue;
+              const available = remainingByOrderItem.get(match.id) || 0;
+              const qty = Math.min(retItem.qty, available);
+              if (qty <= 0) continue;
+              remainingByOrderItem.set(match.id, available - qty);
+              quantities.set(match.id, (quantities.get(match.id) ?? 0) + qty);
+            }
 
-            const available = remainingByOrderItem.get(match.id) || 0;
-            const qtyToRestock = Math.min(retItem.qty, available);
-            if (qtyToRestock <= 0) continue;
-            remainingByOrderItem.set(match.id, available - qtyToRestock);
-
-            const variant = await tx.productVariant.findFirst({
-              where: {
-                id: match.variantId,
-                deletedAt: null,
-                product: { tenantId: targetTenantId, deletedAt: null },
-              },
-            });
-            if (!variant) continue;
-
-            const stockBefore = variant.stock;
-            const stockAfter = stockBefore + qtyToRestock;
-
-            await tx.productVariant.update({
-              where: { id: variant.id },
-              data: {
-                stock: { increment: qtyToRestock },
-                version: { increment: 1 },
-              },
-            });
-
-            await tx.stockMovement.create({
-              data: {
-                tenantId: targetTenantId,
-                variantId: variant.id,
-                change: qtyToRestock,
-                stockBefore,
-                stockAfter,
+            // Central restock: ledger row per variant, never more than was sold
+            await this.stock.restockOrder(
+              tx,
+              order,
+              {
                 reason: StockMovementReason.RETURN,
-                ref: existing.id,
-                note: `Auto-restock from return ${existing.id.slice(0, 8)} (${retItem.title})`,
                 by: adminName,
+                ref: existing.id,
+                note: `Auto-restock from return ${existing.id.slice(0, 8)}`,
+                quantities,
               },
-            });
+              stockEffects,
+            );
           }
         }
       }
@@ -464,6 +463,7 @@ export class ReturnService {
 
       return returnRequest;
     });
+    this.stock.flushLater(stockEffects);
 
     // Notify customer for meaningful return outcomes
     const notifyStatuses = new Set<ReturnStatus>([

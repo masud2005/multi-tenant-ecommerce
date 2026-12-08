@@ -1,3 +1,9 @@
+import {
+  CLOSED_ORDER_STATUSES,
+  RestockableOrder,
+  StockEffects,
+  StockService,
+} from '../../../shared/stock/stock.service';
 import type { AuthUser } from '../../../common/decorators/current-user.decorator';
 import {
   Injectable,
@@ -31,6 +37,7 @@ export class OrderService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationService: NotificationService,
+    private readonly stock: StockService,
   ) {}
 
   private async resolveTenantId(tenantId?: string): Promise<string> {
@@ -54,44 +61,19 @@ export class OrderService {
   }
 
   /** Restore variant stock + ledger rows for cancelled / failed / refunded orders. */
+  /**
+   * Put an order's units back into stock for cancelled / failed / refunded
+   * orders. Each unit is restored at most once, whatever the path.
+   */
   private async restoreOrderStock(
     tx: Prisma.TransactionClient,
-    order: {
-      id: string;
-      number: string;
-      tenantId: string;
-      items: Array<{ variantId: string | null; qty: number }>;
-    },
+    order: RestockableOrder,
     reason: StockMovementReason,
     by: string,
     note: string,
+    effects: StockEffects,
   ) {
-    for (const item of order.items) {
-      if (!item.variantId || item.qty <= 0) continue;
-      const variant = await tx.productVariant.findFirst({
-        where: { id: item.variantId, deletedAt: null },
-      });
-      if (!variant) continue;
-      const stockBefore = variant.stock;
-      const stockAfter = stockBefore + item.qty;
-      await tx.productVariant.update({
-        where: { id: variant.id },
-        data: { stock: { increment: item.qty } },
-      });
-      await tx.stockMovement.create({
-        data: {
-          tenantId: order.tenantId,
-          variantId: variant.id,
-          change: item.qty,
-          stockBefore,
-          stockAfter,
-          reason,
-          ref: order.number,
-          note,
-          by,
-        },
-      });
-    }
+    return this.stock.restockOrder(tx, order, { reason, by, note }, effects);
   }
 
   private async resolveListTenantId(tenantId?: string): Promise<string> {
@@ -140,6 +122,14 @@ export class OrderService {
     query: OrderQueryDto,
   ): Prisma.OrderWhereInput | undefined {
     const activeTab = query.tab?.toLowerCase() || query.status?.toLowerCase();
+
+    // Open orders with pre-order units still waiting for stock
+    if (activeTab === 'preorder' || activeTab === 'awaiting_stock') {
+      return {
+        status: { notIn: CLOSED_ORDER_STATUSES },
+        items: { some: { backorderedQty: { gt: 0 } } },
+      };
+    }
 
     if (activeTab === 'unfulfilled') {
       return {
@@ -293,6 +283,7 @@ export class OrderService {
       shippedCount,
       returnsCount,
       closedCount,
+      preorderCount,
     ] = await Promise.all([
       this.prisma.order.findMany({
         where,
@@ -324,6 +315,7 @@ export class OrderService {
       countTab('shipped'),
       countTab('returns'),
       countTab('closed'),
+      countTab('preorder'),
     ]);
 
     const counts = {
@@ -334,6 +326,7 @@ export class OrderService {
       shipped: shippedCount,
       returns: returnsCount,
       closed: closedCount,
+      preorder: preorderCount,
     };
     const pageMeta = ResponseHelper.buildPaginationMeta(total, page, limit);
 
@@ -702,6 +695,16 @@ export class OrderService {
     const adminName = adminUser?.name || adminUser?.email || 'Admin';
     const targetStatus = dto.status ?? existingOrder.status;
 
+    // A closed order has already given its stock back: it cannot be re-opened
+    if (
+      CLOSED_ORDER_STATUSES.includes(existingOrder.status) &&
+      !CLOSED_ORDER_STATUSES.includes(targetStatus)
+    ) {
+      throw new BadRequestException(
+        `This order is ${existingOrder.status.toLowerCase()} and cannot be re-opened. Create a new order instead.`,
+      );
+    }
+
     // Derive fulfillment status based on new order status if not explicitly passed
     let derivedFulfillmentStatus = dto.fulfillmentStatus;
     if (!derivedFulfillmentStatus && dto.status) {
@@ -750,6 +753,7 @@ export class OrderService {
       }
     }
 
+    const stockEffects = new StockEffects();
     const updatedOrder = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.update({
         where: { id: existingOrder.id },
@@ -805,11 +809,13 @@ export class OrderService {
           StockMovementReason.CORRECTION,
           adminName,
           'Stock restored — order cancelled',
+          stockEffects,
         );
       }
 
       return order;
     });
+    this.stock.flushLater(stockEffects);
 
     // Notify customer from DB templates for key status changes only
     if (dto.status && dto.status !== existingOrder.status) {
@@ -937,6 +943,12 @@ export class OrderService {
 
     const actorName = user?.name || user?.email || 'Store Owner';
 
+    if (CLOSED_ORDER_STATUSES.includes(order.status)) {
+      throw new BadRequestException(
+        `This order is already ${order.status.toLowerCase()}; its payment can no longer be changed.`,
+      );
+    }
+
     if (approved) {
       const updated = await this.prisma.order.update({
         where: { id: order.id },
@@ -1017,6 +1029,7 @@ export class OrderService {
         'Payment verified and order updated to PAID successfully',
       );
     } else {
+      const stockEffects = new StockEffects();
       const updated = await this.prisma.$transaction(async (tx) => {
         const failed = await tx.order.update({
           where: { id: order.id },
@@ -1052,10 +1065,12 @@ export class OrderService {
           StockMovementReason.CORRECTION,
           actorName,
           'Stock restored — payment rejected',
+          stockEffects,
         );
 
         return failed;
       });
+      this.stock.flushLater(stockEffects);
 
       void (async () => {
         try {
@@ -1147,6 +1162,7 @@ export class OrderService {
     const full = newRefunded >= total - 0.001;
     const reason = (dto.reason || 'Customer request').trim();
 
+    const stockEffects = new StockEffects();
     const updated = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.update({
         where: { id: existingOrder.id },
@@ -1179,11 +1195,13 @@ export class OrderService {
           StockMovementReason.RETURN,
           adminName,
           `Stock restored — refund on ${order.number}`,
+          stockEffects,
         );
       }
 
       return order;
     });
+    this.stock.flushLater(stockEffects);
 
     return ResponseHelper.success(
       updated,

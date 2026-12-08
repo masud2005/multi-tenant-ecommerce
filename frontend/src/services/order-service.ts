@@ -101,6 +101,7 @@ export interface OwnerOrdersResponseData {
     unpaid: number;
     packed: number;
     shipped: number;
+    preorder?: number;
     returns: number;
     closed: number;
   };
@@ -198,6 +199,7 @@ interface BackendOrderLine {
   sku?: string;
   price?: number | string;
   qty?: number | string;
+  backorderedQty?: number | string;
 }
 
 interface BackendStamp {
@@ -236,6 +238,7 @@ interface BackendOrderList {
     unpaid: number;
     packed: number;
     shipped: number;
+    preorder?: number;
     returns: number;
     closed: number;
   };
@@ -300,6 +303,7 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
       sku: i.sku || '',
       price: Number(i.price) || 0,
       qty: Number(i.qty) || 1,
+      backorderedQty: Number(i.backorderedQty) || 0,
     })),
     subtotal: Number(item.subtotal) || 0,
     discount: Number(item.discount) || 0,

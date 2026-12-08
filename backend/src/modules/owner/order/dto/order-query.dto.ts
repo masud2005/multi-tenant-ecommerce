@@ -22,7 +22,7 @@ export class OrderQueryDto {
   @ApiPropertyOptional({
     example: 'unfulfilled',
     description:
-      'Tab filter: all, unfulfilled, unpaid, packed, shipped, returns, closed',
+      'Tab filter: all, unfulfilled, unpaid, packed, shipped, returns, closed, preorder (awaiting stock)',
   })
   @IsString()
   @IsOptional()

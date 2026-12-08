@@ -24,7 +24,9 @@ export function InventoryStatsCards({ stats, loading }: InventoryStatsCardsProps
     ],
     [
       'Out of stock',
-      String(stats?.outOfStockCount ?? 0),
+      (stats?.preorderedUnits ?? 0) > 0
+        ? `${stats?.outOfStockCount ?? 0} · ${stats?.preorderedUnits} pre-ordered`
+        : String(stats?.outOfStockCount ?? 0),
       'text-red-600 dark:text-red-400',
     ],
     [

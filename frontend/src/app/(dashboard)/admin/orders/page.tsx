@@ -26,7 +26,7 @@ import { formatBDT, formatDateTime } from '@/utils/format';
 import type { PaginatedMeta } from '@/types/api';
 import type { Order, OrderStatus, PaymentMethod } from '@/types/commerce';
 
-type Tab = 'all' | 'unfulfilled' | 'unpaid' | 'packed' | 'shipped' | 'returns' | 'closed';
+type Tab = 'all' | 'unfulfilled' | 'unpaid' | 'packed' | 'shipped' | 'preorder' | 'returns' | 'closed';
 
 const PAGE_SIZE = 25;
 const EXPORT_PAGE_SIZE = 100;
@@ -57,6 +57,7 @@ function OrdersContent() {
     unpaid: number;
     packed: number;
     shipped: number;
+    preorder?: number;
     returns: number;
     closed: number;
   }>({
@@ -430,6 +431,7 @@ function OrdersContent() {
               { value: 'unpaid', label: 'Unpaid', count: count('unpaid') },
               { value: 'packed', label: 'Ready to ship', count: count('packed') },
               { value: 'shipped', label: 'In transit', count: count('shipped') },
+              { value: 'preorder', label: 'Pre-order', count: count('preorder') },
               { value: 'returns', label: 'Returns', count: count('returns') },
               { value: 'closed', label: 'Closed', count: count('closed') },
             ]}

@@ -188,6 +188,35 @@ export class StoreService {
       select: { id: true, status: true },
     });
 
+    // Structured copy so the shopper can be emailed automatically when the
+    // variant is back in stock (one open alert per contact and variant)
+    const email = isEmail ? contact.toLowerCase() : null;
+    const duplicate = await this.prisma.productAlert.findFirst({
+      where: {
+        tenantId,
+        productId: product.id,
+        type: dto.type,
+        contact: isEmail ? email! : normalizedPhone,
+        color: dto.color || null,
+        size: dto.size || null,
+        notifiedAt: null,
+      },
+      select: { id: true },
+    });
+    if (!duplicate) {
+      await this.prisma.productAlert.create({
+        data: {
+          tenantId,
+          productId: product.id,
+          type: dto.type,
+          contact: isEmail ? email! : normalizedPhone,
+          email,
+          color: dto.color || null,
+          size: dto.size || null,
+        },
+      });
+    }
+
     return ResponseHelper.created(
       { id: ticket.id, type: dto.type },
       'Alert saved — we will notify you.',

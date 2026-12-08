@@ -19,6 +19,7 @@ import {
 } from './config';
 import { RedisModule } from './shared/redis/redis.module';
 import { StorageModule } from './shared/storage/storage.module';
+import { StockModule } from './shared/stock/stock.module';
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { StorageModule } from './shared/storage/storage.module';
     PrismaModule,
     RedisModule,
     StorageModule,
+    StockModule,
     ModulesModule,
   ],
   controllers: [AppController],

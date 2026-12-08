@@ -324,7 +324,10 @@ export class ReviewService {
     // With page/limit the review list is paginated (meta added); without, all (legacy)
     const paginate = opts.page !== undefined || opts.limit !== undefined;
     const page = Math.max(1, Math.floor(Number(opts.page) || 1));
-    const limit = Math.min(100, Math.max(1, Math.floor(Number(opts.limit) || 10)));
+    const limit = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(opts.limit) || 10)),
+    );
     if (!userId) {
       throw new UnauthorizedException('Please sign in to view your reviews');
     }
@@ -352,60 +355,61 @@ export class ReviewService {
       deletedAt: null,
     };
 
-    const [reviews, totalReviews, reviewedRows, deliveredItems] = await Promise.all([
-      this.prisma.review.findMany({
-        where: reviewWhere,
-        include: {
-          product: {
-            select: {
-              id: true,
-              title: true,
-              slug: true,
-              images: true,
-              price: true,
-              salePrice: true,
+    const [reviews, totalReviews, reviewedRows, deliveredItems] =
+      await Promise.all([
+        this.prisma.review.findMany({
+          where: reviewWhere,
+          include: {
+            product: {
+              select: {
+                id: true,
+                title: true,
+                slug: true,
+                images: true,
+                price: true,
+                salePrice: true,
+              },
             },
           },
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-        ...(paginate ? { skip: (page - 1) * limit, take: limit } : {}),
-      }),
-      this.prisma.review.count({ where: reviewWhere }),
-      // Every reviewed product id (ids only), so reviewables stay exact when paginated
-      this.prisma.review.findMany({
-        where: reviewWhere,
-        select: { productId: true },
-        distinct: ['productId'],
-      }),
-      this.prisma.orderItem.findMany({
-        distinct: ['productId'],
-        where: {
-          productId: { not: null },
-          order: {
-            tenantId: resolvedTenantId,
-            customerId: resolvedCustomerId,
-            deletedAt: null,
-            status: OrderStatus.DELIVERED,
-          },
-          product: {
-            deletedAt: null,
-          },
-        },
-        select: {
-          productId: true,
-          product: {
-            select: {
-              id: true,
-              title: true,
-              slug: true,
-              images: true,
-              price: true,
-              salePrice: true,
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+          ...(paginate ? { skip: (page - 1) * limit, take: limit } : {}),
+        }),
+        this.prisma.review.count({ where: reviewWhere }),
+        // Every reviewed product id (ids only), so reviewables stay exact when paginated
+        this.prisma.review.findMany({
+          where: reviewWhere,
+          select: { productId: true },
+          distinct: ['productId'],
+        }),
+        this.prisma.orderItem.findMany({
+          distinct: ['productId'],
+          where: {
+            productId: { not: null },
+            order: {
+              tenantId: resolvedTenantId,
+              customerId: resolvedCustomerId,
+              deletedAt: null,
+              status: OrderStatus.DELIVERED,
+            },
+            product: {
+              deletedAt: null,
             },
           },
-        },
-      }),
-    ]);
+          select: {
+            productId: true,
+            product: {
+              select: {
+                id: true,
+                title: true,
+                slug: true,
+                images: true,
+                price: true,
+                salePrice: true,
+              },
+            },
+          },
+        }),
+      ]);
 
     const reviewedProductIds = new Set(reviewedRows.map((r) => r.productId));
     const reviewableMap = new Map<
@@ -448,7 +452,10 @@ export class ReviewService {
     );
 
     const page = query.page && query.page > 0 ? query.page : 1;
-    const limit = Math.min(100, query.limit && query.limit > 0 ? query.limit : 50);
+    const limit = Math.min(
+      100,
+      query.limit && query.limit > 0 ? query.limit : 50,
+    );
     const skip = (page - 1) * limit;
 
     let orderBy: Prisma.ReviewOrderByWithRelationInput = { createdAt: 'desc' };

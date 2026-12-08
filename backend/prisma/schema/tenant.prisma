@@ -58,6 +58,7 @@ model Tenant {
   campaigns             MarketingCampaign[]
   automations           MarketingAutomation[]
   supportTickets        SupportTicket[]
+  productAlerts         ProductAlert[]
   auditLogs             AuditLog[]
   apiKeys               ApiKey[]
   webhooks              WebhookEndpoint[]

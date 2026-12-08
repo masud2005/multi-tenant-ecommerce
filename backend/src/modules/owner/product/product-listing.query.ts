@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { StockService } from '../../../shared/stock/stock.service';
 import { Prisma } from '../../../../prisma/generated/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { MANUAL_ORDER_BY } from '../../../common/helpers/reorder.helper';
@@ -20,7 +21,18 @@ const SEARCH_SYNONYMS: Record<string, string> = {
 const LOW_STOCK_MAX = 10;
 
 /** Display order of known sizes in facets; unknown sizes follow alphabetically. */
-const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', '3XL', 'XXXL', 'FREE SIZE'];
+const SIZE_ORDER = [
+  'XS',
+  'S',
+  'M',
+  'L',
+  'XL',
+  'XXL',
+  '2XL',
+  '3XL',
+  'XXXL',
+  'FREE SIZE',
+];
 
 type Where = Prisma.ProductWhereInput;
 
@@ -149,14 +161,18 @@ export function collectionProductsWhere(collection: {
   }
 
   const rule = (collection.rule ?? {}) as Record<string, unknown>;
-  const field = String(rule.field ?? '');
-  const op = String(rule.op ?? rule.condition ?? 'contains').toLowerCase();
-  const raw = String(rule.value ?? '').trim();
+  const text = (v: unknown, fallback = '') =>
+    typeof v === 'string' || typeof v === 'number' ? String(v) : fallback;
+  const field = text(rule.field);
+  const op = text(rule.op ?? rule.condition, 'contains').toLowerCase();
+  const raw = text(rule.value).trim();
   const value = raw.toLowerCase();
 
   if (field === 'Price') {
     const num = Number(raw);
-    return Number.isFinite(num) && raw !== '' ? { effectivePrice: { lt: num } } : NONE;
+    return Number.isFinite(num) && raw !== ''
+      ? { effectivePrice: { lt: num } }
+      : NONE;
   }
 
   if (value === '') return {}; // empty rule value matches every product
@@ -184,7 +200,17 @@ export function combine(w: ListingWhere, exclude: FilterGroup[] = []): Where {
 
 @Injectable()
 export class ProductListingQuery {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly stock: StockService,
+  ) {}
+
+  /** "Can be bought now": stock on hand, or pre-order when the store allows it. */
+  private async buyableWhere(tenantId: string): Promise<Where> {
+    return (await this.stock.preordersEnabled(tenantId))
+      ? { OR: [{ availableStock: { gt: 0 } }, { preorder: true }] }
+      : { availableStock: { gt: 0 } };
+  }
 
   /** Translate a list query into grouped Prisma conditions. */
   async build(
@@ -228,7 +254,9 @@ export class ProductListingQuery {
     }
 
     if (q.collection && q.collection !== 'all') {
-      scope.push(await this.collectionWhere(tenantId, q.collection, storefront));
+      scope.push(
+        await this.collectionWhere(tenantId, q.collection, storefront),
+      );
     }
 
     // Owner only: preview an automated collection rule before it is saved
@@ -237,12 +265,17 @@ export class ProductListingQuery {
         collectionProductsWhere({
           id: '',
           type: 'RULE',
-          rule: { field: q.ruleField, op: q.ruleOp ?? 'contains', value: q.ruleValue ?? '' },
+          rule: {
+            field: q.ruleField,
+            op: q.ruleOp ?? 'contains',
+            value: q.ruleValue ?? '',
+          },
         }),
       );
     }
 
-    if (q.isBestseller !== undefined) scope.push({ isBestseller: q.isBestseller });
+    if (q.isBestseller !== undefined)
+      scope.push({ isBestseller: q.isBestseller });
     if (q.isNew !== undefined) scope.push({ isNew: q.isNew });
 
     const w: ListingWhere = { scope };
@@ -267,7 +300,10 @@ export class ProductListingQuery {
     if (q.colors?.length) {
       w.color = {
         variants: {
-          some: { deletedAt: null, OR: q.colors.map((c) => ({ color: ci(c) })) },
+          some: {
+            deletedAt: null,
+            OR: q.colors.map((c) => ({ color: ci(c) })),
+          },
         },
       };
     }
@@ -282,7 +318,7 @@ export class ProductListingQuery {
     }
 
     if (q.inStock === true) {
-      w.inStock = { OR: [{ availableStock: { gt: 0 } }, { preorder: true }] };
+      w.inStock = await this.buyableWhere(tenantId);
     }
 
     if (q.onSale === true) w.onSale = { isOnSale: true };
@@ -292,7 +328,7 @@ export class ProductListingQuery {
     }
 
     if (q.stock === 'out') {
-      w.stock = { availableStock: 0, preorder: false };
+      w.stock = { NOT: await this.buyableWhere(tenantId) };
     } else if (q.stock === 'low') {
       w.stock = { availableStock: { gt: 0, lte: LOW_STOCK_MAX } };
     }
@@ -348,7 +384,9 @@ export class ProductListingQuery {
         return [{ rating: 'desc' }, { reviewCount: 'desc' }, ...tail];
     }
 
-    const sortBy = (PRODUCT_SORT_FIELDS as readonly string[]).includes(q.sortBy ?? '')
+    const sortBy = (PRODUCT_SORT_FIELDS as readonly string[]).includes(
+      q.sortBy ?? '',
+    )
       ? (q.sortBy as (typeof PRODUCT_SORT_FIELDS)[number])
       : 'order';
     const dir: 'asc' | 'desc' =
@@ -416,10 +454,7 @@ export class ProductListingQuery {
       }),
       this.prisma.product.count({
         where: {
-          AND: [
-            scopeCategoryBrand,
-            { OR: [{ availableStock: { gt: 0 } }, { preorder: true }] },
-          ],
+          AND: [scopeCategoryBrand, await this.buyableWhere(tenantId)],
         },
       }),
       this.prisma.product.count({
@@ -476,9 +511,15 @@ export class ProductListingQuery {
     };
     const sizes = [...sizeCounts.entries()]
       .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => rank(a.value) - rank(b.value) || a.value.localeCompare(b.value));
+      .sort(
+        (a, b) =>
+          rank(a.value) - rank(b.value) || a.value.localeCompare(b.value),
+      );
 
-    const colorCounts = new Map<string, { count: number; hex: string | null }>();
+    const colorCounts = new Map<
+      string,
+      { count: number; hex: string | null }
+    >();
     colorRows.forEach((r) => {
       const key = r.color.trim();
       if (!key) return;

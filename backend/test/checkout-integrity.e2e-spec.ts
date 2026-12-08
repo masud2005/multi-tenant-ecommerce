@@ -41,6 +41,15 @@ describe('Checkout integrity', () => {
           ]),
         updateMany: () => resolved({ count: stockUpdates }),
       },
+      product: { update: () => resolved({}) },
+    };
+    // Stock service stub: succeeds, or fails like a sold-out row
+    const stock = {
+      preordersEnabled: () => resolved(false),
+      change: () =>
+        stockUpdates
+          ? resolved({ before: 5, after: 4 })
+          : Promise.reject(new Error('Item stock changed. Refresh your cart.')),
     };
     const prisma = {
       tenant: {
@@ -50,7 +59,12 @@ describe('Checkout integrity', () => {
         Promise.resolve(run(tx)),
     };
     return {
-      service: new OrderService(prisma as never, {} as never, {} as never),
+      service: new OrderService(
+        prisma as never,
+        {} as never,
+        {} as never,
+        stock as never,
+      ),
       created,
     };
   }
@@ -80,14 +94,12 @@ describe('Checkout integrity', () => {
     );
   });
 
-  it('aborts the transaction when inventory cannot be decremented', async () => {
+  it('aborts before writing the order when inventory cannot be taken', async () => {
     const { service, created } = setup(0);
     await assert.rejects(
       service.createOrder('store', null, dto, guestSession),
       /stock changed/,
     );
-    assert.equal(created[0].subtotal, 100);
-    assert.equal(created[0].shipping, 70);
-    assert.equal(created[0].total, 170);
+    assert.equal(created.length, 0);
   });
 });

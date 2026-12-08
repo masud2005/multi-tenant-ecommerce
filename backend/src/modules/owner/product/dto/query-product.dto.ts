@@ -75,7 +75,8 @@ export class QueryProductDto {
 
   @ApiPropertyOptional({
     enum: ProductStatus,
-    description: 'Filter by Status (DRAFT, PUBLISHED, ARCHIVED). Ignored on the storefront.',
+    description:
+      'Filter by Status (DRAFT, PUBLISHED, ARCHIVED). Ignored on the storefront.',
   })
   @IsEnum(ProductStatus)
   @IsOptional()
@@ -185,21 +186,25 @@ export class QueryProductDto {
   isNew?: boolean;
 
   @ApiPropertyOptional({
-    description: 'Only products that can be bought now (available stock or preorder)',
+    description:
+      'Only products that can be bought now (available stock or preorder)',
   })
   @IsBoolean()
   @IsOptional()
   @ToBoolean()
   inStock?: boolean;
 
-  @ApiPropertyOptional({ description: 'Only products with a sale price below the price' })
+  @ApiPropertyOptional({
+    description: 'Only products with a sale price below the price',
+  })
   @IsBoolean()
   @IsOptional()
   @ToBoolean()
   onSale?: boolean;
 
   @ApiPropertyOptional({
-    description: 'Admin stock filter: low (1-10 available) or out (0 available, not preorder)',
+    description:
+      'Admin stock filter: low (1-10 available) or out (0 available, not preorder)',
     enum: ['low', 'out'],
   })
   @IsOptional()
@@ -214,14 +219,18 @@ export class QueryProductDto {
   @Type(() => Number)
   minRating?: number;
 
-  @ApiPropertyOptional({ description: 'Minimum price (effective price: sale price if any)' })
+  @ApiPropertyOptional({
+    description: 'Minimum price (effective price: sale price if any)',
+  })
   @IsNumber()
   @Min(0)
   @IsOptional()
   @Type(() => Number)
   minPrice?: number;
 
-  @ApiPropertyOptional({ description: 'Maximum price (effective price: sale price if any)' })
+  @ApiPropertyOptional({
+    description: 'Maximum price (effective price: sale price if any)',
+  })
   @IsNumber()
   @Min(0)
   @IsOptional()
@@ -230,7 +239,10 @@ export class QueryProductDto {
 
   // ---------------------------------------------------------- pagination
 
-  @ApiPropertyOptional({ description: 'Page number for pagination', default: 1 })
+  @ApiPropertyOptional({
+    description: 'Page number for pagination',
+    default: 1,
+  })
   @IsInt()
   @Min(1)
   @IsOptional()

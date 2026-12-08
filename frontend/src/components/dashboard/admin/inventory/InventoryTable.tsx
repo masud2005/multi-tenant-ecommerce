@@ -71,7 +71,10 @@ export function InventoryTable({
               </tr>
             ) : (
               items.map((item) => {
-                const onHand = item.stock ?? 0;
+                const stockValue = item.stock ?? 0;
+                // Negative stock = units already sold as pre-orders
+                const onHand = Math.max(0, stockValue);
+                const preordered = Math.max(0, -stockValue);
                 const reserved = item.reserved ?? 0;
                 const availableQty = Math.max(0, onHand - reserved);
                 const coverImg = item.product.images?.[0]?.url;
@@ -107,6 +110,11 @@ export function InventoryTable({
                     </td>
                     <td className="px-3 py-2.5 text-right tabular-nums font-medium text-ink">
                       {onHand}
+                      {preordered > 0 && (
+                        <span className="block text-[11px] font-normal text-info">
+                          {preordered} pre-ordered
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-right tabular-nums text-ink-muted">
                       {reserved}

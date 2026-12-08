@@ -418,7 +418,9 @@ export class CategoryService {
         _count: { _all: true },
       }),
     ]);
-    const mainCounts = new Map(byCategory.map((r) => [r.categoryId, r._count._all]));
+    const mainCounts = new Map(
+      byCategory.map((r) => [r.categoryId, r._count._all]),
+    );
     const subCounts = new Map(
       bySubcategory.map((r) => [r.subcategoryId as string, r._count._all]),
     );
@@ -429,7 +431,10 @@ export class CategoryService {
       categories.map((c) => ({
         ...c,
         productCount: countFor(c),
-        children: c.children.map((ch) => ({ ...ch, productCount: countFor(ch) })),
+        children: c.children.map((ch) => ({
+          ...ch,
+          productCount: countFor(ch),
+        })),
       })),
       'Categories retrieved successfully',
     );

@@ -81,6 +81,8 @@ export interface OrderItem {
   sku: string;
   price: number;
   qty: number;
+  /** Units of this line still waiting for stock (pre-order) */
+  backorderedQty?: number;
 }
 
 export interface TimelineEvent {

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { StorageService } from '../../../shared/storage/storage.service';
+import { StockService } from '../../../shared/stock/stock.service';
 import { UpdateStoreSettingsDto } from './dto';
 import { toInputJson } from '../../../common/helpers/json.helper';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
@@ -22,6 +23,7 @@ export class SettingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storageService: StorageService,
+    private readonly stock: StockService,
   ) {}
 
   // Helper to resolve the active tenant ID
@@ -175,7 +177,11 @@ export class SettingsService {
     if (dto.settings !== undefined) {
       const existingSettings =
         (existing.settings as Record<string, unknown>) || {};
-      const incoming = dto.settings;
+      const incoming = { ...dto.settings };
+      // Store-wide pre-order switch: strictly boolean
+      if (incoming.preordersEnabled !== undefined) {
+        incoming.preordersEnabled = incoming.preordersEnabled === true;
+      }
       updateData.settings = toInputJson({
         ...existingSettings,
         ...incoming,
@@ -223,6 +229,7 @@ export class SettingsService {
       },
       select: this.settingsSelect,
     });
+    this.stock.invalidateSettings(targetTenantId);
 
     this.logger.log(
       `Store settings updated for tenant: ${updated.name} (${updated.slug})`,

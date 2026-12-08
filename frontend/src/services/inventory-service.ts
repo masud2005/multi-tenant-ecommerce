@@ -8,6 +8,8 @@ export interface InventoryStats {
   totalStockValue: number;
   lowStockCount: number;
   outOfStockCount: number;
+  /** Units sold as pre-orders that are still waiting for stock */
+  preorderedUnits?: number;
 }
 
 export interface InventoryProductSummary {
