@@ -525,24 +525,31 @@ export function ProductDetailView({ slug }: { slug: string }) {
             </div>
 
             <div className="mt-4 min-h-[20px] text-sm" aria-live="polite">
-              {product.preorder ? (
-                <span className="text-info font-medium">
-                  Pre-order · ships from 10 October
-                </span>
-              ) : variant ? (
-                isOut ? (
+              {variant ? (
+                qtyAvailable > 0 ? (
+                  qtyAvailable <= 3 ? (
+                    <span className="font-medium text-warning">
+                      Only {qtyAvailable} left in {variant.size}
+                      {product.preorder ? ' — more can be pre-ordered' : ''}
+                    </span>
+                  ) : (
+                    <span className="text-success font-medium">
+                      In stock — ready to ship
+                    </span>
+                  )
+                ) : product.preorder ? (
+                  <span className="text-info font-medium">
+                    Pre-order · {product.preorderNote || 'ships when new stock arrives'}
+                  </span>
+                ) : (
                   <span className="text-danger font-medium">
                     Sold out in {variant.size}
                   </span>
-                ) : qtyAvailable <= 3 ? (
-                  <span className="font-medium text-warning">
-                    Only {qtyAvailable} left in {variant.size}
-                  </span>
-                ) : (
-                  <span className="text-success font-medium">
-                    In stock — ready to ship
-                  </span>
                 )
+              ) : product.preorder && product.preorderNote ? (
+                <span className="text-info font-medium">
+                  Pre-order available · {product.preorderNote}
+                </span>
               ) : null}
             </div>
 
@@ -592,7 +599,9 @@ export function ProductDetailView({ slug }: { slug: string }) {
                   className="flex-1 cursor-pointer"
                   onClick={add}
                 >
-                  {product.preorder ? 'Pre-order now' : 'Add to bag'}
+                  {product.preorder && variant && qtyAvailable === 0
+                    ? 'Pre-order now'
+                    : 'Add to bag'}
                 </Button>
               )}
               <Button

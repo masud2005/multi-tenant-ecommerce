@@ -31,7 +31,10 @@ function levenshtein(a: string, b: string): number {
  */
 @Injectable()
 export class ProductSearchSuggestion {
-  private readonly cache = new Map<string, { at: number; words: Set<string> }>();
+  private readonly cache = new Map<
+    string,
+    { at: number; words: Set<string> }
+  >();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -109,8 +112,11 @@ export class ProductSearchSuggestion {
     colors.forEach((c) => add(c.color));
 
     if (this.cache.size >= MAX_CACHED_TENANTS) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest !== undefined) this.cache.delete(oldest);
+      // Drop the oldest entry (Map keeps insertion order)
+      for (const oldest of this.cache.keys()) {
+        this.cache.delete(oldest);
+        break;
+      }
     }
     this.cache.set(tenantId, { at: Date.now(), words });
     return words;

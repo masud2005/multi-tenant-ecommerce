@@ -27,9 +27,9 @@ export type StockState = 'in_stock' | 'low' | 'out' | 'preorder';
 export const LOW_STOCK_THRESHOLD = 5;
 
 export function variantStockState(p: Product, v?: Variant): StockState {
-  if (p.preorder) return 'preorder';
   const qty = v ? available(v) : productStock(p);
-  if (qty <= 0) return 'out';
+  // Pre-order only matters once the stock on hand is gone
+  if (qty <= 0) return p.preorder ? 'preorder' : 'out';
   if (qty <= LOW_STOCK_THRESHOLD) return 'low';
   return 'in_stock';
 }

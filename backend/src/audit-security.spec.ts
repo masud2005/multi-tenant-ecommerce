@@ -141,6 +141,7 @@ void describe('Security & Storefront Audit Verification', () => {
         prisma as never,
         {} as never,
         {} as never,
+        { preordersEnabled: () => Promise.resolve(false) } as never,
       );
 
       await assert.rejects(
@@ -169,6 +170,7 @@ void describe('Security & Storefront Audit Verification', () => {
         prisma as never,
         {} as never,
         {} as never,
+        { preordersEnabled: () => Promise.resolve(false) } as never,
       );
 
       const res = await service.track('or-10501', '+8801712345678', 'tenant-a');
@@ -262,6 +264,7 @@ void describe('Security & Storefront Audit Verification', () => {
         prisma as never,
         {} as never,
         {} as never,
+        { preordersEnabled: () => Promise.resolve(false) } as never,
       );
       await assert.rejects(
         () =>
@@ -324,6 +327,7 @@ void describe('Security & Storefront Audit Verification', () => {
         prisma as never,
         {} as never,
         {} as never,
+        { preordersEnabled: () => Promise.resolve(false) } as never,
       );
       await assert.rejects(
         () =>

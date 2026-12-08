@@ -1,13 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import {
-  IsEnum,
-  IsInt,
-  IsOptional,
-  IsString,
-  Max,
-  Min,
-} from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import {
   DiscountStatus,
   DiscountType,
@@ -26,7 +19,8 @@ export class DiscountQueryDto {
 
   @ApiPropertyOptional({
     enum: DiscountStatus,
-    description: 'Filter discounts by status (ACTIVE, SCHEDULED, EXPIRED, DISABLED)',
+    description:
+      'Filter discounts by status (ACTIVE, SCHEDULED, EXPIRED, DISABLED)',
   })
   @IsEnum(DiscountStatus)
   @IsOptional()

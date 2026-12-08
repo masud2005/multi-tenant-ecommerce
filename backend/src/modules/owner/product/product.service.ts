@@ -1,4 +1,11 @@
-import { Prisma } from '../../../../prisma/generated/client';
+import {
+  Prisma,
+  StockMovementReason,
+} from '../../../../prisma/generated/client';
+import {
+  StockEffects,
+  StockService,
+} from '../../../shared/stock/stock.service';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { StorageService } from '../../../shared/storage/storage.service';
@@ -25,7 +32,39 @@ export class ProductService {
     private readonly storageService: StorageService,
     private readonly listingQuery: ProductListingQuery,
     private readonly searchSuggestion: ProductSearchSuggestion,
+    private readonly stock: StockService,
   ) {}
+
+  /**
+   * Storefront view of products: pre-order applies only when the store has
+   * pre-orders switched on, and stock below zero (units owed to pre-orders)
+   * is shown as 0.
+   */
+  private async storefrontView<
+    T extends {
+      preorder: boolean;
+      preorderNote?: string | null;
+      variants?: Array<{ stock: number }>;
+    },
+  >(tenantId: string, products: T[]): Promise<T[]> {
+    const preorders = await this.stock.preordersEnabled(tenantId);
+    return products.map((p) => {
+      const preorder = preorders && p.preorder;
+      return {
+        ...p,
+        preorder,
+        preorderNote: preorder ? (p.preorderNote ?? null) : null,
+        ...(p.variants
+          ? {
+              variants: p.variants.map((v) => ({
+                ...v,
+                stock: Math.max(0, v.stock),
+              })),
+            }
+          : {}),
+      };
+    });
+  }
 
   // Create a new product with images, variants, collection associations, and rollback on failure
   async create(
@@ -259,6 +298,7 @@ export class ProductService {
           cost: dto.cost ?? 0,
           weightGrams: dto.weightGrams ?? 0,
           preorder: dto.preorder ?? false,
+          preorderNote: dto.preorderNote?.trim() || undefined,
           isNew: dto.isNew ?? false,
           isBestseller: dto.isBestseller ?? false,
           tags: dto.tags || [],
@@ -340,6 +380,24 @@ export class ProductService {
           },
         },
       });
+
+      // Opening stock goes into the ledger, so every unit can be traced
+      const opening = product.variants.filter((v) => v.stock !== 0);
+      if (opening.length > 0) {
+        await this.prisma.stockMovement.createMany({
+          data: opening.map((v) => ({
+            tenantId: resolvedTenantId,
+            variantId: v.id,
+            change: v.stock,
+            stockBefore: 0,
+            stockAfter: v.stock,
+            reason: StockMovementReason.RECEIVED,
+            ref: product.slug,
+            note: 'Opening stock (product created)',
+            by: 'Admin',
+          })),
+        });
+      }
 
       return ResponseHelper.created(product, 'Product created successfully');
     } catch (error) {
@@ -500,7 +558,13 @@ export class ProductService {
 
     // 7. Validate variants if provided
     let preparedVariants:
-      | Prisma.ProductVariantCreateWithoutProductInput[]
+      | Array<
+          Omit<Prisma.ProductVariantCreateWithoutProductInput, 'stock'> & {
+            id?: string;
+            stockBase?: number;
+            stock: number;
+          }
+        >
       | undefined = undefined;
     if (dto.variants && dto.variants.length > 0) {
       preparedVariants = [];
@@ -524,6 +588,8 @@ export class ProductService {
           `${slug}-${this.generateSlug(color || 'std')}-${this.generateSlug(size || 'free')}-${idx + 1}`;
 
         preparedVariants.push({
+          id: v.id,
+          stockBase: v.stockBase,
           sku: variantSku,
           color,
           colorHex: v.colorHex?.trim() || undefined,
@@ -615,6 +681,7 @@ export class ProductService {
     }
 
     // 9. Update product in DB with transaction
+    const stockEffects = new StockEffects();
     try {
       await this.prisma.$transaction(async (tx) => {
         await tx.product.update({
@@ -637,6 +704,10 @@ export class ProductService {
             weightGrams:
               dto.weightGrams !== undefined ? dto.weightGrams : undefined,
             preorder: dto.preorder !== undefined ? dto.preorder : undefined,
+            preorderNote:
+              dto.preorderNote !== undefined
+                ? dto.preorderNote.trim() || null
+                : undefined,
             isNew: dto.isNew !== undefined ? dto.isNew : undefined,
             isBestseller:
               dto.isBestseller !== undefined ? dto.isBestseller : undefined,
@@ -691,19 +762,19 @@ export class ProductService {
         }
 
         // Update variants if provided
+        // Variants are updated in place (never deleted and re-created), so
+        // order items, the stock ledger and carts keep pointing at them.
         if (preparedVariants && preparedVariants.length > 0) {
-          await tx.productVariant.deleteMany({
-            where: { productId: existingProduct.id },
-          });
-
-          await tx.productVariant.createMany({
-            data: preparedVariants.map((v) => ({
-              ...v,
-              productId: existingProduct.id,
-            })),
-          });
+          await this.syncVariants(
+            tx,
+            existingProduct.id,
+            existingProduct.tenantId,
+            preparedVariants,
+            stockEffects,
+          );
         }
       });
+      this.stock.flushLater(stockEffects);
 
       // Cleanup deleted images from Cloudinary storage asynchronously
       if (imagesToDeleteFromStorage.length > 0) {
@@ -749,9 +820,16 @@ export class ProductService {
 
     const q: QueryProductDto = query ?? {};
     const page = q.page && q.page > 0 ? Math.floor(q.page) : 1;
-    const limit = Math.min(100, q.limit && q.limit > 0 ? Math.floor(q.limit) : 50);
+    const limit = Math.min(
+      100,
+      q.limit && q.limit > 0 ? Math.floor(q.limit) : 50,
+    );
 
-    let listing = await this.listingQuery.build(resolvedTenantId, q, storefront);
+    let listing = await this.listingQuery.build(
+      resolvedTenantId,
+      q,
+      storefront,
+    );
     let where = combine(listing);
     let total = await this.prisma.product.count({ where });
 
@@ -762,9 +840,14 @@ export class ProductService {
       storefront &&
       q.search &&
       total === 0 &&
-      (await this.prisma.product.count({ where: combine({ scope: listing.scope }) })) === 0
+      (await this.prisma.product.count({
+        where: combine({ scope: listing.scope }),
+      })) === 0
     ) {
-      suggestion = await this.searchSuggestion.suggest(resolvedTenantId, q.search);
+      suggestion = await this.searchSuggestion.suggest(
+        resolvedTenantId,
+        q.search,
+      );
       if (suggestion) {
         listing = await this.listingQuery.build(
           resolvedTenantId,
@@ -844,7 +927,10 @@ export class ProductService {
     if (!storefront) {
       const grouped = await this.prisma.product.groupBy({
         by: ['status'],
-        where: combine({ ...listing, scope: listing.scope.filter((c) => !('status' in c)) }),
+        where: combine({
+          ...listing,
+          scope: listing.scope.filter((c) => !('status' in c)),
+        }),
         _count: { _all: true },
       });
       statusCounts = { all: 0, PUBLISHED: 0, DRAFT: 0, ARCHIVED: 0 };
@@ -854,8 +940,12 @@ export class ProductService {
       });
     }
 
+    const data = storefront
+      ? await this.storefrontView(resolvedTenantId, products)
+      : products;
+
     return ResponseHelper.paginated(
-      products,
+      data,
       {
         ...ResponseHelper.buildPaginationMeta(total, page, limit),
         ...(suggestion ? { suggestion } : {}),
@@ -871,14 +961,25 @@ export class ProductService {
     let searchOverride: string | undefined;
     if (storefront && query.search) {
       const scope = await this.listingQuery.build(tenantId, query, storefront);
-      const hits = await this.prisma.product.count({ where: combine({ scope: scope.scope }) });
+      const hits = await this.prisma.product.count({
+        where: combine({ scope: scope.scope }),
+      });
       if (hits === 0) {
         searchOverride =
-          (await this.searchSuggestion.suggest(tenantId, query.search)) ?? undefined;
+          (await this.searchSuggestion.suggest(tenantId, query.search)) ??
+          undefined;
       }
     }
-    const data = await this.listingQuery.facets(tenantId, query, storefront, searchOverride);
-    return ResponseHelper.success(data, 'Product facets retrieved successfully');
+    const data = await this.listingQuery.facets(
+      tenantId,
+      query,
+      storefront,
+      searchOverride,
+    );
+    return ResponseHelper.success(
+      data,
+      'Product facets retrieved successfully',
+    );
   }
 
   // Get single product details by ID or Slug
@@ -958,11 +1059,127 @@ export class ProductService {
       throw new NotFoundException('Product');
     }
 
-    const result = storefront ? { ...product, cost: undefined } : product;
+    const result = storefront
+      ? {
+          ...(await this.storefrontView(tenantId, [product]))[0],
+          cost: undefined,
+        }
+      : product;
     return ResponseHelper.success(
       result,
       'Product details retrieved successfully',
     );
+  }
+
+  /**
+   * Bring a product's variants in line with the editor: existing variants are
+   * matched by color + size (or by id when renamed) and updated in place, new
+   * ones are created, removed ones are soft-deleted. Stock edits go through the
+   * stock ledger; with stockBase only the editor's difference is applied, so
+   * sales made while the editor was open are kept.
+   */
+  private async syncVariants(
+    tx: Prisma.TransactionClient,
+    productId: string,
+    tenantId: string,
+    prepared: Array<
+      Omit<Prisma.ProductVariantCreateWithoutProductInput, 'stock'> & {
+        id?: string;
+        stockBase?: number;
+        stock: number;
+      }
+    >,
+    effects: StockEffects,
+  ) {
+    const key = (color: string, size: string) =>
+      `${color.trim().toLowerCase()}__${size.trim().toLowerCase()}`;
+    const current = await tx.productVariant.findMany({ where: { productId } });
+    const byKey = new Map(current.map((v) => [key(v.color, v.size), v]));
+    const byId = new Map(current.map((v) => [v.id, v]));
+    const wantedKeys = new Set(prepared.map((v) => key(v.color, v.size)));
+    const kept = new Set<string>();
+
+    for (const v of prepared) {
+      const { id, stockBase, stock, ...fields } = v;
+      let row = byKey.get(key(v.color, v.size));
+      if (!row && id) {
+        // Renamed variant: keep its identity unless its old combo is still wanted
+        const candidate = byId.get(id);
+        if (
+          candidate &&
+          !kept.has(candidate.id) &&
+          !wantedKeys.has(key(candidate.color, candidate.size))
+        ) {
+          row = candidate;
+        }
+      }
+
+      if (row) {
+        kept.add(row.id);
+        await tx.productVariant.update({
+          where: { id: row.id },
+          data: {
+            sku: fields.sku,
+            color: fields.color,
+            colorHex: fields.colorHex ?? null,
+            size: fields.size,
+            price: fields.price,
+            salePrice: fields.salePrice ?? null,
+            enabled: fields.enabled ?? true,
+            barcode: fields.barcode ?? null,
+            deletedAt: null,
+          },
+        });
+        const revived = row.deletedAt !== null;
+        const delta =
+          stockBase !== undefined && !revived
+            ? stock - stockBase
+            : stock - row.stock;
+        if (delta !== 0) {
+          await this.stock.change(
+            tx,
+            {
+              tenantId,
+              variantId: row.id,
+              delta,
+              reason: StockMovementReason.CORRECTION,
+              note: revived
+                ? 'Variant restored in product editor'
+                : 'Stock edited in product editor',
+              by: 'Admin',
+            },
+            effects,
+          );
+        }
+      } else {
+        const created = await tx.productVariant.create({
+          data: { ...fields, stock: 0, productId },
+        });
+        kept.add(created.id);
+        if (stock !== 0) {
+          await this.stock.change(
+            tx,
+            {
+              tenantId,
+              variantId: created.id,
+              delta: stock,
+              reason: StockMovementReason.RECEIVED,
+              note: 'Opening stock (variant added)',
+              by: 'Admin',
+            },
+            effects,
+          );
+        }
+      }
+    }
+
+    const removed = current.filter((v) => !kept.has(v.id) && !v.deletedAt);
+    if (removed.length > 0) {
+      await tx.productVariant.updateMany({
+        where: { id: { in: removed.map((v) => v.id) } },
+        data: { deletedAt: new Date(), enabled: false },
+      });
+    }
   }
 
   /**

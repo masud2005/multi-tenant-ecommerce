@@ -147,42 +147,43 @@ export class DiscountService {
       where.status = query.status;
     }
 
-    const [total, items, grouped, storeCounts, usage, savings] = await Promise.all([
-      this.prisma.discount.count({ where }),
-      this.prisma.discount.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-        include: {
-          _count: {
-            select: { redemptions: true },
+    const [total, items, grouped, storeCounts, usage, savings] =
+      await Promise.all([
+        this.prisma.discount.count({ where }),
+        this.prisma.discount.findMany({
+          where,
+          skip,
+          take: limit,
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+          include: {
+            _count: {
+              select: { redemptions: true },
+            },
           },
-        },
-      }),
-      this.prisma.discount.groupBy({
-        by: ['status'],
-        where: base,
-        _count: { _all: true },
-      }),
-      // Store-wide figures (not affected by search / filters)
-      this.prisma.discount.groupBy({
-        by: ['status'],
-        where: scope,
-        _count: { _all: true },
-      }),
-      this.prisma.discount.aggregate({
-        where: scope,
-        _sum: { usedCount: true },
-      }),
-      this.prisma.discountRedemption.aggregate({
-        where: {
-          tenantId: targetTenantId,
-          discount: { deletedAt: null },
-        },
-        _sum: { discountedAmount: true },
-      }),
-    ]);
+        }),
+        this.prisma.discount.groupBy({
+          by: ['status'],
+          where: base,
+          _count: { _all: true },
+        }),
+        // Store-wide figures (not affected by search / filters)
+        this.prisma.discount.groupBy({
+          by: ['status'],
+          where: scope,
+          _count: { _all: true },
+        }),
+        this.prisma.discount.aggregate({
+          where: scope,
+          _sum: { usedCount: true },
+        }),
+        this.prisma.discountRedemption.aggregate({
+          where: {
+            tenantId: targetTenantId,
+            discount: { deletedAt: null },
+          },
+          _sum: { discountedAmount: true },
+        }),
+      ]);
 
     const statusCounts: Record<string, number> = {
       all: 0,

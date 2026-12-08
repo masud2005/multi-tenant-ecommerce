@@ -180,7 +180,7 @@ export function QuickView() {
             >
               {out
                 ? 'Sold out'
-                : product.preorder
+                : product.preorder && variant && qtyAvailable === 0
                 ? 'Pre-order'
                 : 'Add to bag'}
             </Button>

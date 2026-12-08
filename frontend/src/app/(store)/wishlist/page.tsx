@@ -207,6 +207,8 @@ export default function WishlistPage() {
                       ? 'text-ink-muted'
                       : stock === 0 && !p.preorder
                       ? 'text-danger'
+                      : stock === 0
+                      ? 'text-info'
                       : stock <= 5
                       ? 'text-warning'
                       : 'text-success'
@@ -214,7 +216,7 @@ export default function WishlistPage() {
                 >
                   {!hasVariants
                     ? 'Availability unavailable'
-                    : p.preorder
+                    : stock === 0 && p.preorder
                     ? 'Available for pre-order'
                     : stock === 0
                     ? 'Sold out'

@@ -23,6 +23,7 @@ import {
   MapPin,
   KeyRound,
   Globe,
+  PackageCheck,
 } from 'lucide-react';
 import { useAdmin } from '@/contexts/AdminContext';
 import { useTenant } from '@/contexts/TenantContext';
@@ -46,6 +47,7 @@ import { cn } from '@/lib/utils';
 const sections = [
   { id: 'Store Profile', label: 'Store Profile', icon: Store },
   { id: 'Payments', label: 'Payments', icon: CreditCard },
+  { id: 'Orders & Stock', label: 'Orders & Stock', icon: PackageCheck },
   { id: 'Personal Profile', label: 'Personal Profile', icon: User },
   { id: 'Login & Security', label: 'Login & Security', icon: ShieldCheck },
 ] as const;
@@ -96,6 +98,9 @@ export default function AdminSettingsPage() {
     cod: false,
   });
 
+  // Store-wide pre-order switch (off until settings load)
+  const [preordersEnabled, setPreordersEnabled] = useState(false);
+
   const [paymentConfig, setPaymentConfig] = useState({
     bkashNumber: '',
     bkashType: '',
@@ -138,6 +143,7 @@ export default function AdminSettingsPage() {
             if (res && res.data) {
               const d = res.data;
               const seo = (d.settings?.seo as Record<string, unknown>) || {};
+              setPreordersEnabled(d.settings?.preordersEnabled === true);
               setStoreForm((prev) => ({
                 ...prev,
                 name: typeof d.name === 'string' ? d.name : '',
@@ -275,6 +281,7 @@ export default function AdminSettingsPage() {
                 logo: storeForm.logo || undefined,
                 favicon: storeForm.favicon || undefined,
                 settings: {
+                  preordersEnabled,
                   seo: {
                     metaTitle: storeForm.metaTitle.trim(),
                     metaDescription: storeForm.metaDescription.trim(),
@@ -501,7 +508,11 @@ export default function AdminSettingsPage() {
     const otherCount = sessions.filter((s) => !s.isCurrent).length;
 
     const handleTopSave = async () => {
-      if (section === 'Store Profile' || section === 'Payments') {
+      if (
+        section === 'Store Profile' ||
+        section === 'Payments' ||
+        section === 'Orders & Stock'
+      ) {
         await handleSave();
       } else if (section === 'Personal Profile') {
         await handleSaveProfile();
@@ -515,7 +526,11 @@ export default function AdminSettingsPage() {
     };
 
     const handleTopRefresh = async () => {
-      if (section === 'Store Profile' || section === 'Payments') {
+      if (
+        section === 'Store Profile' ||
+        section === 'Payments' ||
+        section === 'Orders & Stock'
+      ) {
         await Promise.all([loadSettings(), refetchTenant()]);
         toast.success('Store settings refreshed');
       } else if (section === 'Personal Profile') {
@@ -925,6 +940,52 @@ export default function AdminSettingsPage() {
                         label="Enable COD"
                         hideLabel
                       />
+                    </div>
+                  </Panel>
+                </div>
+              )}
+
+              {/* ORDERS & STOCK TAB */}
+              {section === 'Orders & Stock' && (
+                <div className="space-y-6">
+                  <Panel
+                    title="Pre-orders"
+                    description="Let customers order products you mark as pre-order even when they are out of stock."
+                  >
+                    <div className="space-y-4">
+                      <div className="flex items-start justify-between gap-4 rounded-lg border border-line bg-canvas p-4">
+                        <div>
+                          <p className="text-sm font-semibold text-ink">Accept pre-orders</p>
+                          <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+                            When on, products with <span className="font-medium text-ink">Pre-order</span>{' '}
+                            turned on (in the product editor) stay buyable after they sell out. When off,
+                            every product sells only what is in stock.
+                          </p>
+                        </div>
+                        <Switch
+                          checked={preordersEnabled}
+                          onChange={setPreordersEnabled}
+                          label="Accept pre-orders"
+                          hideLabel
+                        />
+                      </div>
+                      <ul className="space-y-1.5 text-xs leading-relaxed text-ink-muted">
+                        <li>
+                          • Stock is taken first; units beyond it are marked as pre-order on the order and
+                          the product&apos;s stock goes below zero (−3 means three units are owed).
+                        </li>
+                        <li>
+                          • When you add stock in Inventory, it fills waiting pre-orders first, oldest order
+                          first, and the customer is told their order is ready to ship.
+                        </li>
+                        <li>
+                          • Orders waiting for stock are listed under Orders → Pre-order. Payment works
+                          with the methods you enabled in Payments.
+                        </li>
+                        <li>
+                          • Turning this off later keeps existing pre-orders; it only stops new ones.
+                        </li>
+                      </ul>
                     </div>
                   </Panel>
                 </div>

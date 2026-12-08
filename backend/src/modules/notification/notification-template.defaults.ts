@@ -420,6 +420,73 @@ Open Admin → Messages to reply.`,
       },
     ],
   },
+  {
+    key: 'PREORDER_READY',
+    event: 'Pre-order Ready to Ship',
+    group: 'Orders',
+    description:
+      'Tells the customer that the pre-ordered items of their order are now in stock.',
+    email: true,
+    inApp: true,
+    subject: 'Good news — your pre-order {{order_number}} is in stock',
+    body: `Hi {{customer_name}},
+
+The pre-ordered items of your order {{order_number}} are now in stock at {{store_name}}.
+
+Items: {{items_summary}}
+
+We are preparing your order and will update you when it is on the way.`,
+    inAppTitle: 'Pre-order {{order_number}} is in stock',
+    inAppMessage: 'Your pre-ordered items are in stock and will ship soon.',
+    variables: [
+      orderVars[0],
+      orderVars[1],
+      orderVars[3],
+      {
+        tag: '{{store_name}}',
+        name: 'Store name',
+        description: 'Store name',
+        example: 'Tanti Fashion',
+      },
+    ],
+  },
+  {
+    key: 'BACK_IN_STOCK',
+    event: 'Back in Stock',
+    group: 'Inventory',
+    description:
+      'Emails shoppers who asked to be notified when a sold-out product is available again.',
+    email: true,
+    inApp: false,
+    subject: '{{product_title}} is back in stock — {{store_name}}',
+    body: `Hi,
+
+You asked us to let you know: {{product_title}} ({{variant_name}}) is back in stock at {{store_name}}.
+
+Popular sizes sell out quickly, so order soon if you would like it.`,
+    inAppTitle: '{{product_title}} is back in stock',
+    inAppMessage: '{{product_title}} ({{variant_name}}) is available again.',
+    variables: [
+      {
+        tag: '{{product_title}}',
+        name: 'Product title',
+        description: 'Product name',
+        example: 'Premium Cotton Shirt',
+      },
+      {
+        tag: '{{variant_name}}',
+        name: 'Variant',
+        description: 'Color / size',
+        example: 'Blue / L',
+      },
+      {
+        tag: '{{store_name}}',
+        name: 'Store name',
+        description: 'Store name',
+        example: 'Tanti Fashion',
+      },
+    ],
+  },
 ];
 
 export const NOTIFICATION_TEMPLATE_KEYS = DEFAULT_NOTIFICATION_TEMPLATES.map(

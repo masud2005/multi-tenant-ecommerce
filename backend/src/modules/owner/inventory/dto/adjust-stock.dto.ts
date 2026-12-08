@@ -70,7 +70,8 @@ export class AdjustStockDto {
   note?: string;
 
   @ApiPropertyOptional({
-    description: 'Deprecated and ignored: the store comes from the signed-in owner',
+    description:
+      'Deprecated and ignored: the store comes from the signed-in owner',
     example: 'e0f8bdb1-da0a-4907-9d82-08ef1be77ac2',
   })
   @IsString()

@@ -1,3 +1,4 @@
+import { StockService } from '../../../shared/stock/stock.service';
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AddToWishlistDto } from './dto/add-to-wishlist.dto';
@@ -9,7 +10,10 @@ import { ResponseHelper } from '../../../common/helpers/response.helper';
 export class WishlistService {
   private readonly logger = new Logger(WishlistService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly stock: StockService,
+  ) {}
 
   /**
    * Helper to dynamically resolve target tenant
@@ -103,7 +107,10 @@ export class WishlistService {
   async getWishlist(userIdOrCustomerId: string, query?: QueryWishlistDto) {
     const targetTenantId = await this.resolveTenantId(query?.tenantId);
     const page = Math.max(1, Math.floor(Number(query?.page) || 1));
-    const limit = Math.min(100, Math.max(1, Math.floor(Number(query?.limit) || 20)));
+    const limit = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(query?.limit) || 20)),
+    );
     const skip = (page - 1) * limit;
 
     const customerId = await this.resolveCustomerId(
@@ -184,11 +191,15 @@ export class WishlistService {
       },
     });
 
+    // Pre-order applies only when the store has pre-orders switched on
+    const preordersOn = await this.stock.preordersEnabled(targetTenantId);
+
     // ৩. ফ্রন্টএন্ডের সুবিধার জন্য রেসপন্স ফরম্যাটিং
     const formattedData = items
       .filter((item) => item.product && !item.product.deletedAt)
       .map((item) => {
         const prod = item.product;
+        const preorder = preordersOn && prod.preorder;
         const totalStock = prod.variants.reduce(
           (acc: number, v) => acc + Math.max(0, v.stock - v.reserved),
           0,
@@ -212,13 +223,13 @@ export class WishlistService {
             description: prod.description,
             price: Number(prod.price),
             salePrice: prod.salePrice ? Number(prod.salePrice) : null,
-            preorder: prod.preorder,
+            preorder,
             isNew: prod.isNew,
             isBestseller: prod.isBestseller,
             rating: Number(prod.rating),
             reviewCount: prod.reviewCount,
             totalStock,
-            inStock: prod.preorder || totalStock > 0,
+            inStock: preorder || totalStock > 0,
             category: prod.category,
             brand: prod.brand,
             images: prod.images,
@@ -227,7 +238,10 @@ export class WishlistService {
             availableSizes: Array.from(
               new Set(prod.variants.map((v) => v.size).filter(Boolean)),
             ),
-            variants: prod.variants,
+            variants: prod.variants.map((v) => ({
+              ...v,
+              stock: Math.max(0, v.stock),
+            })),
             availableColors: Array.from(
               new Set(prod.variants.map((v) => v.color).filter(Boolean)),
             ),

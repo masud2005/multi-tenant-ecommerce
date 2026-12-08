@@ -1,4 +1,9 @@
 import {
+  RestockableOrder,
+  StockEffects,
+  StockService,
+} from '../../../shared/stock/stock.service';
+import {
   BadRequestException,
   Injectable,
   Logger,
@@ -39,6 +44,7 @@ export class OrderService {
     private readonly prisma: PrismaService,
     private readonly notificationService: NotificationService,
     private readonly discounts: DiscountService,
+    private readonly stock: StockService,
   ) {}
 
   // Helper to resolve active tenant ID
@@ -220,6 +226,9 @@ export class OrderService {
     }
 
     const isCod = dto.paymentMethod === PaymentMethod.COD;
+    const preordersOn = await this.stock.preordersEnabled(resolvedTenantId);
+    // Variants that dropped to their low-stock threshold with this order
+    const lowStockCrossed = new Set<string>();
     const createdOrder = await this.prisma.$transaction(async (tx) => {
       // Serialize tenant order numbering and coupon usage checks until commit.
       await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${resolvedTenantId} FOR UPDATE`;
@@ -246,6 +255,7 @@ export class OrderService {
           product: {
             select: {
               title: true,
+              preorder: true,
               images: { orderBy: { order: 'asc' }, take: 1 },
             },
           },
@@ -331,7 +341,50 @@ export class OrderService {
         throw new BadRequestException(
           'Checkout total changed. Refresh your cart.',
         );
-      // 5.1: Create main order record with linked address, items, and timeline
+      // 5.1: Take the items out of stock (row-locked, written to the ledger).
+      // Normal products need the units on hand; pre-order products (store
+      // switch on) may go below zero: those units wait for stock.
+      const lineItems: Array<
+        (typeof items)[number] & { backorderedQty: number }
+      > = [];
+      const soldByProduct = new Map<string, number>();
+      for (const item of items) {
+        const variant = variants.find((v) => v.id === item.variantId)!;
+        const preorder = preordersOn && variant.product.preorder;
+        const { before, after } = await this.stock.change(tx, {
+          tenantId: resolvedTenantId,
+          variantId: variant.id,
+          delta: -item.qty,
+          reason: StockMovementReason.ORDER,
+          ref: orderNumber,
+          note: 'Order placed',
+          by: 'Customer',
+          requireAvailable: !preorder,
+          unavailableMessage: 'Item stock changed. Refresh your cart.',
+        });
+        lineItems.push({
+          ...item,
+          backorderedQty: preorder
+            ? Math.max(0, item.qty - Math.max(0, before))
+            : 0,
+        });
+        soldByProduct.set(
+          item.productId,
+          (soldByProduct.get(item.productId) ?? 0) + item.qty,
+        );
+        const threshold = variant.lowStockThreshold ?? 5;
+        if (before > threshold && after <= threshold)
+          lowStockCrossed.add(variant.id);
+      }
+      for (const [productId, qty] of soldByProduct) {
+        await tx.product.update({
+          where: { id: productId },
+          data: { sold: { increment: qty } },
+        });
+      }
+      const hasPreorderItems = lineItems.some((i) => i.backorderedQty > 0);
+
+      // 5.2: Create main order record with linked address, items, and timeline
       const order = await tx.order.create({
         data: {
           tenantId: resolvedTenantId,
@@ -368,7 +421,7 @@ export class OrderService {
 
           // Link line items with safe foreign keys
           items: {
-            create: items,
+            create: lineItems,
           },
 
           // Create initial audit timeline events
@@ -378,6 +431,15 @@ export class OrderService {
                 label: 'Order placed by customer',
                 by: 'Customer',
               },
+              ...(hasPreorderItems
+                ? [
+                    {
+                      label:
+                        'Includes pre-order items — ships when stock arrives',
+                      by: 'System',
+                    },
+                  ]
+                : []),
               ...(isCod
                 ? [
                     {
@@ -419,25 +481,6 @@ export class OrderService {
             }),
           },
         });
-      }
-
-      // 5.2: Decrement inventory stock for each purchased variant if valid in database
-      for (const item of items) {
-        const variant = variants.find((v) => v.id === item.variantId)!;
-        const result = await tx.productVariant.updateMany({
-          where: {
-            id: variant.id,
-            enabled: true,
-            deletedAt: null,
-            reserved: variant.reserved,
-            stock: { gte: item.qty + variant.reserved },
-          },
-          data: { stock: { decrement: item.qty } },
-        });
-        if (result.count !== 1)
-          throw new BadRequestException(
-            'Item stock changed. Refresh your cart.',
-          );
       }
 
       // 4.3: Track coupon redemption if discount was applied
@@ -584,8 +627,7 @@ export class OrderService {
             include: { product: true },
           });
 
-          const threshold = variant?.lowStockThreshold ?? 5;
-          if (!variant || variant.stock > threshold) continue;
+          if (!variant || !lowStockCrossed.has(variant.id)) continue;
 
           const owners = staffMembers.filter((m) => m.isOwner);
           const variantName = `${variant.color ? `${variant.color} - ` : ''}${variant.size || variant.sku || 'Default'}`;
@@ -684,7 +726,10 @@ export class OrderService {
 
     const paginate = opts.page !== undefined || opts.limit !== undefined;
     const page = Math.max(1, Math.floor(Number(opts.page) || 1));
-    const limit = Math.min(100, Math.max(1, Math.floor(Number(opts.limit) || 10)));
+    const limit = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(opts.limit) || 10)),
+    );
 
     const [orders, total, byStatus] = await Promise.all([
       this.prisma.order.findMany({
@@ -810,42 +855,23 @@ export class OrderService {
     );
   }
 
+  /** Put the order's units back into stock (each unit at most once). */
   private async restoreOrderStock(
     tx: Prisma.TransactionClient,
-    order: {
-      id: string;
-      number: string;
-      tenantId: string;
-      items: Array<{ variantId: string | null; qty: number }>;
-    },
+    order: RestockableOrder,
     by: string,
+    effects: StockEffects,
   ) {
-    for (const item of order.items) {
-      if (!item.variantId || item.qty <= 0) continue;
-      const variant = await tx.productVariant.findFirst({
-        where: { id: item.variantId, deletedAt: null },
-      });
-      if (!variant) continue;
-      const stockBefore = variant.stock;
-      const stockAfter = stockBefore + item.qty;
-      await tx.productVariant.update({
-        where: { id: variant.id },
-        data: { stock: { increment: item.qty } },
-      });
-      await tx.stockMovement.create({
-        data: {
-          tenantId: order.tenantId,
-          variantId: variant.id,
-          change: item.qty,
-          stockBefore,
-          stockAfter,
-          reason: StockMovementReason.CORRECTION,
-          ref: order.number,
-          note: 'Stock restored — customer cancelled order',
-          by,
-        },
-      });
-    }
+    await this.stock.restockOrder(
+      tx,
+      order,
+      {
+        reason: StockMovementReason.CORRECTION,
+        by,
+        note: 'Stock restored — customer cancelled order',
+      },
+      effects,
+    );
   }
 
   /**
@@ -902,6 +928,7 @@ export class OrderService {
       order.paymentStatus === PaymentStatus.PAID ||
       order.paymentStatus === PaymentStatus.PARTIALLY_REFUNDED;
 
+    const stockEffects = new StockEffects();
     const updated = await this.prisma.$transaction(async (tx) => {
       const cancelled = await tx.order.update({
         where: { id: order.id },
@@ -927,9 +954,10 @@ export class OrderService {
         },
       });
 
-      await this.restoreOrderStock(tx, cancelled, actorName);
+      await this.restoreOrderStock(tx, cancelled, actorName, stockEffects);
       return cancelled;
     });
+    this.stock.flushLater(stockEffects);
 
     void (async () => {
       try {

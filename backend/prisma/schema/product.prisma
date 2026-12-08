@@ -19,6 +19,8 @@ model Product {
   // Shipping & Inventory flags
   weightGrams  Int     @default(0)
   preorder     Boolean @default(false)
+  // Optional customer-facing pre-order note, e.g. "Ships in 2-3 weeks"
+  preorderNote String? @db.VarChar(160)
   isNew        Boolean @default(false)
   isBestseller Boolean @default(false)
 
@@ -57,6 +59,7 @@ model Product {
   orderItems  OrderItem[]
   wishlists   WishlistItem[]
   cartItems   CartItem[]
+  alerts      ProductAlert[]
 
   // Auditing & Soft Delete
   createdAt DateTime  @default(now())

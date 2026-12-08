@@ -68,7 +68,8 @@ export class InventoryController {
   @Get('movements')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'List stock movement ledger entries (paginated: page, limit, search)',
+    summary:
+      'List stock movement ledger entries (paginated: page, limit, search)',
   })
   @ApiResponse({
     status: 200,
