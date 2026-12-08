@@ -342,13 +342,18 @@ jobs:
         working-directory: backend
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL }}
         run: |
           if [ -z "${DATABASE_URL:-}" ] && [ -f ../.vercel/.env.production.local ]; then
             export DATABASE_URL=$(grep -E '^DATABASE_URL=' ../.vercel/.env.production.local | head -n 1 | cut -d '=' -f2- | tr -d '"\r')
           fi
           if [ -n "${DATABASE_URL:-}" ]; then
+            # Migrations need a direct connection: Neon's "-pooler" host (PgBouncer)
+            # can't hold Prisma's advisory lock, so migrate deploy times out (P1002)
+            MIGRATE_URL="${DIRECT_DATABASE_URL:-$(printf '%s' "$DATABASE_URL" | sed -E 's/-pooler\././')}"
+            echo "::add-mask::$MIGRATE_URL"
             echo "Applying Prisma migrations to production database..."
-            npx prisma migrate deploy
+            DATABASE_URL="$MIGRATE_URL" npx prisma migrate deploy
           else
             echo "::error::Production DATABASE_URL is required for migrations."
             exit 1
