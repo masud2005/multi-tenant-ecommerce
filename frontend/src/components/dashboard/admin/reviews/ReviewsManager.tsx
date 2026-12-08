@@ -1,12 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   Camera,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -20,13 +18,17 @@ import { Rating } from '@/components/ui/Rating';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MediaLightbox } from '@/components/ui/MediaLightbox';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { formatDate } from '@/utils/format';
 import { getDisplayReviewTitle } from '@/utils/review';
-import { reviewService } from '@/services/review-service';
+import { reviewService, type OwnerReviewTabCounts } from '@/services/review-service';
 import { ReviewDetailDrawer } from './ReviewDetailDrawer';
 import { CreateReviewModal } from './CreateReviewModal';
 import type { Review, ReviewStats, OwnerReviewsQuery } from '@/types/review';
 import { cn } from '@/utils/cn';
+
+const PAGE_SIZE = 25;
 
 interface ReviewsManagerProps {
   initialReviews?: Review[];
@@ -54,44 +56,78 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
   const [withPhotosOnly, setWithPhotosOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [totalItems, setTotalItems] = useState(0);
+  const [tabCounts, setTabCounts] = useState<OwnerReviewTabCounts | null>(null);
+  const search = useDebouncedValue(searchQuery.trim(), 350);
+
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo<OwnerReviewsQuery>(
+    () => ({
+      rating: starFilter || undefined,
+      withPhotosOnly: withPhotosOnly || undefined,
+      search: search || undefined,
+      hasReply:
+        replyTab === 'replied' ? true : replyTab === 'pending' ? false : undefined,
+      sortBy: 'createdAt',
+      sortOrder: 'desc',
+    }),
+    [starFilter, withPhotosOnly, search, replyTab],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+  }
 
   const [selectedReview, setSelectedReview] = useState<Review | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
 
+  const requestId = useRef(0);
   const fetchOwnerReviews = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
     try {
-      const query: OwnerReviewsQuery = {
+      const res = await reviewService.getOwnerReviews({
+        ...listQuery,
         page,
-        limit: 20,
-        rating: starFilter || undefined,
-        withPhotosOnly: withPhotosOnly || undefined,
-        search: searchQuery.trim() || undefined,
-        hasReply:
-          replyTab === 'replied' ? true : replyTab === 'pending' ? false : undefined,
-        sortBy: 'createdAt',
-        sortOrder: 'desc',
-      };
-
-      const res = await reviewService.getOwnerReviews(query);
+        limit: PAGE_SIZE,
+      });
+      if (id !== requestId.current) return; // a newer request is in flight
+      // The service reports failures as success:false (it does not throw):
+      // keep what is on screen and tell the owner.
+      if (res && res.success === false) {
+        toast.error(res.message || 'Failed to load reviews from server');
+        return;
+      }
       if (res?.data) {
+        const p = res.data.pagination;
+        // Page beyond the end (e.g. after deleting the last review): step back
+        if ((res.data.reviews || []).length === 0 && page > 1 && p && p.totalPages < page) {
+          setPage(Math.max(1, p.totalPages));
+          return;
+        }
         setReviewsList(res.data.reviews || []);
         if (res.data.stats) {
           setStats(res.data.stats);
         }
-        if (res.data.pagination) {
-          setTotalPages(res.data.pagination.totalPages || 1);
+        if (p) {
+          setTotalPages(p.totalPages || 1);
+          setTotalItems(p.total || 0);
         }
+        setTabCounts(res.data.counts ?? null);
       }
     } catch (err) {
+      if (id !== requestId.current) return;
       console.error('Failed to load owner reviews:', err);
       toast.error('Failed to load reviews from server');
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [page, starFilter, withPhotosOnly, searchQuery, replyTab]);
+  }, [listQuery, page]);
 
   useEffect(() => {
     fetchOwnerReviews();
@@ -142,13 +178,16 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
   const pendingCount = stats.pendingReplyCount ?? Math.max(0, totalCount - repliedCount);
   const responseRate = totalCount > 0 ? Math.round((repliedCount / totalCount) * 100) : 0;
   const filtersActive = Boolean(searchQuery || starFilter || withPhotosOnly || replyTab !== 'all');
+  // Tab labels: server counts for the current filters (older servers: store stats)
+  const tabAll = tabCounts?.all ?? totalCount;
+  const tabPending = tabCounts?.pending ?? pendingCount;
+  const tabReplied = tabCounts?.replied ?? repliedCount;
 
   const resetFilters = () => {
     setSearchQuery('');
     setStarFilter(null);
     setWithPhotosOnly(false);
     setReplyTab('all');
-    setPage(1);
   };
 
   const metrics = [
@@ -196,18 +235,15 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
         <div className="flex gap-1 overflow-x-auto border-b border-line px-2">
           {(
             [
-              ['all', `All (${totalCount})`],
-              ['pending', `Waiting (${pendingCount})`],
-              ['replied', `Replied (${repliedCount})`],
+              ['all', `All (${tabAll})`],
+              ['pending', `Waiting (${tabPending})`],
+              ['replied', `Replied (${tabReplied})`],
             ] as const
           ).map(([value, label]) => (
             <button
               key={value}
               type="button"
-              onClick={() => {
-                setReplyTab(value);
-                setPage(1);
-              }}
+              onClick={() => setReplyTab(value)}
               className={cn(
                 'shrink-0 border-b-2 px-3 py-3 text-sm font-medium',
                 replyTab === value
@@ -226,10 +262,7 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
             <input
               type="search"
               value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search customer, product, or review"
               aria-label="Search reviews"
               className="h-10 w-full rounded-md border border-line bg-canvas pl-9 pr-9 text-sm text-ink placeholder:text-ink-muted focus:border-ink focus:outline-none"
@@ -249,10 +282,7 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
           <div className="grid grid-cols-2 gap-2 sm:flex">
             <select
               value={starFilter || ''}
-              onChange={(e) => {
-                setStarFilter(e.target.value ? Number(e.target.value) : null);
-                setPage(1);
-              }}
+              onChange={(e) => setStarFilter(e.target.value ? Number(e.target.value) : null)}
               aria-label="Filter by rating"
               className="h-10 min-w-0 rounded-md border border-line bg-canvas px-3 text-sm text-ink focus:border-ink focus:outline-none"
             >
@@ -265,10 +295,7 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
             </select>
             <button
               type="button"
-              onClick={() => {
-                setWithPhotosOnly((prev) => !prev);
-                setPage(1);
-              }}
+              onClick={() => setWithPhotosOnly((prev) => !prev)}
               aria-pressed={withPhotosOnly}
               className={cn(
                 'inline-flex h-10 items-center justify-center gap-1.5 rounded-md border px-3 text-sm font-medium',
@@ -424,31 +451,15 @@ export function ReviewsManager({ initialReviews = [] }: ReviewsManagerProps) {
         )}
 
         {totalPages > 1 && (
-          <div className="flex flex-col gap-3 border-t border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-ink-muted">
-              Page {page} of {totalPages}
-            </p>
-            <div className="flex gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page <= 1 || loading}
-                onClick={() => setPage((current) => Math.max(1, current - 1))}
-              >
-                <ChevronLeft className="h-4 w-4" aria-hidden />
-                Previous
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page >= totalPages || loading}
-                onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
-              >
-                Next
-                <ChevronRight className="h-4 w-4" aria-hidden />
-              </Button>
-            </div>
-          </div>
+          <Pagination
+            className="border-t border-line px-4 pt-3 pb-3"
+            currentPage={page}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            pageSize={PAGE_SIZE}
+            itemLabel="reviews"
+            onPageChange={setPage}
+          />
         )}
       </section>
 

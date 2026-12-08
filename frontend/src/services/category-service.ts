@@ -50,4 +50,12 @@ export const categoryService = {
   ): Promise<ApiResponse<null>> {
     return await apiClient.delete<ApiResponse<null>>(`/owner/categories/${idOrSlug}`);
   },
+
+  // Save drag & drop order of sibling categories (same parent), ids or slugs top to bottom
+  async reorderCategories(ids: string[]): Promise<ApiResponse<{ updated: number }>> {
+    return await apiClient.patch<ApiResponse<{ updated: number }>>(
+      '/owner/categories/reorder',
+      { ids },
+    );
+  },
 };

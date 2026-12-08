@@ -1,5 +1,5 @@
 import { apiClient } from './api-client';
-import type { ApiResponse } from '@/types';
+import type { ApiResponse, PaginatedMeta } from '@/types';
 import type {
   StaffMember,
   StaffRole,
@@ -41,6 +41,52 @@ export interface AcceptInviteResponseData {
   redirectUrl: string;
 }
 
+// Raw shape of GET /owner/staff/members (data keeps its legacy object shape)
+interface BackendStaffMember extends Partial<StaffMember> {
+  id: string;
+  role?: string;
+  roleDetails?: {
+    name?: string;
+    description?: string | null;
+    isSystem?: boolean;
+    permissions?: StaffMember['permissions'];
+  } | null;
+  twoFactor?: boolean;
+  lastActiveAt?: string | null;
+}
+
+interface BackendStaffListData {
+  members: BackendStaffMember[];
+  total?: number;
+  page?: number;
+  limit?: number;
+  totalPages?: number;
+  counts?: Partial<Record<'total' | 'active' | 'invited' | 'deactivated' | 'rolesCount', number>>;
+  counters?: StaffListResponseData['counters'];
+}
+
+// Map the backend member fields (role, twoFactor, lastActiveAt) onto StaffMember
+function normalizeStaffMember(m: BackendStaffMember): StaffMember {
+  return {
+    ...m,
+    userId: m.userId ?? '',
+    name: m.name ?? '',
+    email: m.email ?? '',
+    isOwner: Boolean(m.isOwner),
+    status: m.status ?? 'active',
+    twoFactorEnabled: m.twoFactorEnabled ?? Boolean(m.twoFactor),
+    roleId: m.roleId ?? null,
+    roleName: m.roleName ?? m.role ?? m.roleDetails?.name ?? '',
+    roleDescription: m.roleDescription ?? m.roleDetails?.description ?? null,
+    isSystemRole: m.isSystemRole ?? Boolean(m.roleDetails?.isSystem),
+    permissions: m.permissions ?? m.roleDetails?.permissions ?? {},
+    lastActive: m.lastActive ?? m.lastActiveAt ?? null,
+    joinedAt: m.joinedAt ?? null,
+    createdAt: m.createdAt ?? '',
+    updatedAt: m.updatedAt ?? m.createdAt ?? '',
+  };
+}
+
 export const staffService = {
   // ---------------------------------------------------------------------------
   // 1. Staff Members Management (/owner/staff/members)
@@ -54,17 +100,54 @@ export const staffService = {
   ): Promise<ApiResponse<StaffListResponseData>> {
     const query = new URLSearchParams();
     if (params.search?.trim()) query.set('search', params.search.trim());
-    if (params.role?.trim()) query.set('role', params.role.trim());
+    // The backend filters by role ID (`roleId`); `role` is the legacy name of the same filter
+    const roleId = (params.roleId ?? params.role)?.trim();
+    if (roleId) query.set('roleId', roleId);
     if (params.status?.trim()) query.set('status', params.status.trim());
     if (params.page) query.set('page', String(params.page));
     if (params.limit) query.set('limit', String(params.limit));
-    if (params.sortBy) query.set('sortBy', params.sortBy);
-    if (params.sortOrder) query.set('sortOrder', params.sortOrder);
-    if (params.tenantId) query.set('tenantId', params.tenantId);
+    // sortBy / sortOrder / tenantId are not accepted by /owner/staff/members
+    // (the API rejects unknown query params), so they are not sent.
 
     const queryString = query.toString();
     const endpoint = `/owner/staff/members${queryString ? `?${queryString}` : ''}`;
-    return apiClient.get<ApiResponse<StaffListResponseData>>(endpoint);
+    const res = await apiClient.get<
+      ApiResponse<BackendStaffListData | undefined> & { meta?: PaginatedMeta }
+    >(endpoint);
+
+    const raw = res?.data;
+    if (!raw || !Array.isArray(raw.members)) {
+      return res as unknown as ApiResponse<StaffListResponseData>;
+    }
+
+    const members = raw.members.map(normalizeStaffMember);
+    const total = Number(raw.counts?.total ?? raw.total ?? members.length) || 0;
+    const page = Number(res.meta?.page ?? raw.page ?? params.page) || 1;
+    const limit = Number(res.meta?.limit ?? raw.limit ?? params.limit) || 50;
+    const totalPages = Number(res.meta?.totalPages ?? raw.totalPages) || Math.ceil(total / limit);
+
+    return {
+      ...res,
+      data: {
+        members,
+        counters: raw.counters ?? {
+          total,
+          active: Number(raw.counts?.active) || 0,
+          invited: Number(raw.counts?.invited) || 0,
+          deactivated: Number(raw.counts?.deactivated) || 0,
+          seatsUsed: total,
+          maxSeats: 0,
+        },
+        meta: res.meta ?? {
+          total: Number(raw.total ?? total) || 0,
+          page,
+          limit,
+          totalPages,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        },
+      },
+    };
   },
 
   /**

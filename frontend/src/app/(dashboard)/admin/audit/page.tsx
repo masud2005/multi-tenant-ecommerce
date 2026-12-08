@@ -1,9 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { Download, ChevronDown, RefreshCw, Loader2, Search, ShieldCheck } from 'lucide-react';
-import { auditService, type AuditLogEntry } from '@/services/audit-service';
+import { auditService, type AuditLogEntry, type QueryAuditParams } from '@/services/audit-service';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { asApiError } from '@/lib/api-error';
+import type { PaginatedMeta } from '@/types';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
 import { ModuleGate } from '@/components/dashboard/shared/ModuleGate';
@@ -12,6 +16,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/Input';
 import { formatDateTime } from '@/utils/format';
 import { cn } from '@/utils/cn';
+
+const PAGE_SIZE = 25;
 
 export default function AdminAuditPage() {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -22,19 +28,56 @@ export default function AdminAuditPage() {
   const [categories, setCategories] = useState<string[]>(['All']);
   const [actors, setActors] = useState<string[]>(['All']);
   const [open, setOpen] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+  const debouncedSearch = useDebouncedValue(search.trim(), 350);
 
-  // Fetch audit logs from backend
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo<QueryAuditParams>(
+    () => ({
+      category: cat !== 'All' ? cat : undefined,
+      actor: actor !== 'All' ? actor : undefined,
+      search: debouncedSearch || undefined,
+    }),
+    [cat, actor, debouncedSearch],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+    setOpen(null);
+  }
+
+  // Fetch one page of audit logs from backend
+  const requestId = useRef(0);
   const fetchLogs = useCallback(async () => {
+    const id = ++requestId.current;
     try {
       setIsLoading(true);
-      const res = await auditService.getAuditLogs({
-        category: cat !== 'All' ? cat : undefined,
-        actor: actor !== 'All' ? actor : undefined,
-        search: search.trim() || undefined,
-      });
+      const res = await auditService.getAuditLogs({ ...listQuery, page, limit: PAGE_SIZE });
+      if (id !== requestId.current) return; // a newer request is in flight
 
       if (res?.data) {
+        const pagination = res.data.pagination;
+        // Page beyond the end: step back
+        if ((res.data.logs || []).length === 0 && page > 1 && pagination && pagination.totalPages < page) {
+          setPage(Math.max(1, pagination.totalPages));
+          return;
+        }
         setLogs(res.data.logs || []);
+        if (pagination) {
+          setMeta({
+            total: pagination.total,
+            page: pagination.page,
+            limit: pagination.limit,
+            totalPages: pagination.totalPages,
+            hasNextPage: pagination.hasNextPage ?? pagination.page < pagination.totalPages,
+            hasPreviousPage: pagination.hasPreviousPage ?? pagination.page > 1,
+          });
+        }
         if (res.data.filters) {
           const uniqueCats = ['All', ...Array.from(new Set(res.data.filters.categories || []))];
           const uniqueActors = ['All', ...Array.from(new Set(res.data.filters.actors || []))];
@@ -43,19 +86,46 @@ export default function AdminAuditPage() {
         }
       }
     } catch (err: unknown) {
+      if (id !== requestId.current) return;
       console.warn('Could not fetch audit logs:', err);
     } finally {
-      setIsLoading(false);
+      if (id === requestId.current) setIsLoading(false);
     }
-  }, [cat, actor, search]);
+  }, [listQuery, page]);
 
   useEffect(() => {
     fetchLogs();
   }, [fetchLogs]);
 
-  // Export audit log data as CSV
-  const handleExport = () => {
-    if (logs.length === 0) {
+  // Export every audit record matching the current filters (not just this page) as CSV
+  const handleExport = async () => {
+    if (isExporting) return;
+    if (!meta?.total) {
+      toast.error('No audit records to export');
+      return;
+    }
+
+    setIsExporting(true);
+    const exportRows: AuditLogEntry[] = [];
+    try {
+      for (let p = 1; p <= 1000; p++) {
+        const res = await auditService.getAuditLogs({ ...listQuery, page: p, limit: 100 });
+        const pageLogs = res?.data?.logs || [];
+        exportRows.push(...pageLogs);
+        const pagination = res?.data?.pagination;
+        const hasNext = pagination
+          ? (pagination.hasNextPage ?? pagination.page < pagination.totalPages)
+          : false;
+        if (!hasNext || pageLogs.length === 0) break;
+      }
+    } catch (err: unknown) {
+      toast.error(asApiError(err).message || 'Failed to export audit logs');
+      setIsExporting(false);
+      return;
+    }
+    setIsExporting(false);
+
+    if (exportRows.length === 0) {
       toast.error('No audit records to export');
       return;
     }
@@ -63,7 +133,7 @@ export default function AdminAuditPage() {
     const headers = ['ID', 'Date & Time', 'Actor', 'Action', 'Resource', 'Category'];
     const csvRows = [headers.join(',')];
 
-    for (const l of logs) {
+    for (const l of exportRows) {
       const row = [
         `"${l.id}"`,
         `"${formatDateTime(l.createdAt)}"`,
@@ -83,7 +153,8 @@ export default function AdminAuditPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    toast.success(`Exported ${logs.length} audit records`);
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${exportRows.length} audit records`);
   };
 
   return (
@@ -108,10 +179,16 @@ export default function AdminAuditPage() {
                 action="view"
                 variant="secondary"
                 size="sm"
-                onClick={handleExport}
+                onClick={() => void handleExport()}
+                disabled={isExporting}
                 className="cursor-pointer"
               >
-                <Download className="h-4 w-4 mr-1" aria-hidden /> Export CSV
+                {isExporting ? (
+                  <Loader2 className="h-4 w-4 mr-1 animate-spin" aria-hidden />
+                ) : (
+                  <Download className="h-4 w-4 mr-1" aria-hidden />
+                )}{' '}
+                Export CSV
               </GuardedButton>
             </div>
           }
@@ -174,7 +251,8 @@ export default function AdminAuditPage() {
             </p>
           </div>
         ) : (
-          <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+          <div className="rounded-lg border border-line bg-surface">
+          <ul className="divide-y divide-line">
             {logs.map((l) => {
               const hasDiff = !!(l.before || l.after);
               const expanded = open === l.id;
@@ -243,6 +321,21 @@ export default function AdminAuditPage() {
               );
             })}
           </ul>
+          {meta && meta.totalPages > 1 && (
+            <Pagination
+              className="border-t border-line px-4 pt-3 pb-3"
+              currentPage={page}
+              totalPages={meta.totalPages}
+              totalItems={meta.total}
+              pageSize={meta.limit}
+              itemLabel="entries"
+              onPageChange={(p) => {
+                setOpen(null);
+                setPage(p);
+              }}
+            />
+          )}
+          </div>
         )}
       </div>
     </ModuleGate>

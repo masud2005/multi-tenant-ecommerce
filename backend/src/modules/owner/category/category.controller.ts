@@ -23,6 +23,7 @@ import {
 import { CategoryService } from './category.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
+import { ReorderDto } from '../../../common/dto/reorder.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -96,6 +97,28 @@ export class CategoryController {
     @CurrentUser() user?: AuthUser,
   ) {
     return this.categoryService.findOne(idOrSlug, user?.tenantId);
+  }
+
+  // Must be declared before ':idOrSlug' so "reorder" is not taken as a slug
+  @Patch('reorder')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Save the drag & drop display order of sibling categories (same parent)',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Category order saved successfully',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'List is stale, mixes parents, or contains unknown categories',
+  })
+  async reorder(@Body() dto: ReorderDto, @CurrentUser() user?: AuthUser) {
+    return this.categoryService.reorder(dto.ids, user?.tenantId);
   }
 
   @Patch(':idOrSlug')

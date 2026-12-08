@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -26,6 +26,8 @@ import { Textarea } from '@/components/ui/Textarea';
 import { formatDateTime, formatNumber } from '@/utils/format';
 import { getDisplayReviewTitle } from '@/utils/review';
 import { cn } from '@/utils/cn';
+
+const REVIEWS_PAGE_SIZE = 10;
 
 interface ProductReviewsProps {
   product: Product;
@@ -145,47 +147,63 @@ export function ProductReviews({ product }: ProductReviewsProps) {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isDraggingPhotos, setIsDraggingPhotos] = useState(false);
 
-  const fetchReviews = useCallback(async () => {
-    const productKey = product?.slug || product?.id;
-    if (!productKey) return;
-    setLoading(true);
-    try {
-      const query: ProductReviewsQuery = {
-        withPhotosOnly: listTab === 'photos' || undefined,
-        sortBy: 'createdAt',
-        sortOrder: 'desc',
-        limit: 100,
-      };
+  // Reviews are filtered and paginated on the server; "Load more" appends pages
+  const [reviewPage, setReviewPage] = useState(1);
+  const [reviewTotalPages, setReviewTotalPages] = useState(1);
+  const [reviewTotal, setReviewTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const ratingsKey = [...selectedRatings].sort().join(',');
+  const requestId = useRef(0);
 
-      const res = await reviewService.getProductReviews(productKey, query);
-      if (res?.data) {
-        setReviews(res.data.reviews || []);
-        if (res.data.stats) setStats(res.data.stats);
+  const fetchReviews = useCallback(
+    async (pageToLoad = 1) => {
+      const productKey = product?.slug || product?.id;
+      if (!productKey) return;
+      const id = ++requestId.current;
+      if (pageToLoad === 1) setLoading(true);
+      else setLoadingMore(true);
+      try {
+        const query: ProductReviewsQuery = {
+          ratings: ratingsKey ? ratingsKey.split(',').map(Number) : undefined,
+          withPhotosOnly: listTab === 'photos' || undefined,
+          withDescription: listTab === 'description' || undefined,
+          sortBy: 'createdAt',
+          sortOrder: 'desc',
+          page: pageToLoad,
+          limit: REVIEWS_PAGE_SIZE,
+        };
+
+        const res = await reviewService.getProductReviews(productKey, query);
+        if (id !== requestId.current) return;
+        if (res?.data) {
+          const list = res.data.reviews || [];
+          setReviews((prev) => {
+            if (pageToLoad === 1) return list;
+            const seen = new Set(prev.map((r) => r.id));
+            return [...prev, ...list.filter((r) => !seen.has(r.id))];
+          });
+          setReviewPage(pageToLoad);
+          setReviewTotalPages(res.data.pagination?.totalPages ?? 1);
+          setReviewTotal(res.data.pagination?.total ?? list.length);
+          if (res.data.stats) setStats(res.data.stats);
+        }
+      } catch (err) {
+        console.error('Error fetching product reviews:', err);
+      } finally {
+        if (id === requestId.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
-    } catch (err) {
-      console.error('Error fetching product reviews:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [product?.slug, product?.id, listTab]);
+    },
+    [product?.slug, product?.id, listTab, ratingsKey],
+  );
 
   useEffect(() => {
-    fetchReviews();
+    fetchReviews(1);
   }, [fetchReviews]);
 
-  const displayedReviews = useMemo(() => {
-    let list = reviews;
-
-    if (selectedRatings.length > 0) {
-      list = list.filter((r) => selectedRatings.includes(Math.round(r.rating)));
-    }
-
-    if (listTab === 'description') {
-      list = list.filter((r) => (r.body || '').trim().length >= 15);
-    }
-
-    return list;
-  }, [reviews, selectedRatings, listTab]);
+  const displayedReviews = reviews;
 
   const handleHelpfulVote = async (reviewId: string) => {
     if (!user) {
@@ -370,7 +388,7 @@ export function ProductReviews({ product }: ProductReviewsProps) {
           photos: [],
         });
         setFormErrors({});
-        await fetchReviews();
+        await fetchReviews(1);
       }
     } catch (err: unknown) {
       console.error('Failed to submit review:', err);
@@ -666,6 +684,22 @@ export function ProductReviews({ product }: ProductReviewsProps) {
                   );
                 })}
               </ul>
+            )}
+            {!loading && reviewPage < reviewTotalPages && (
+              <div className="flex flex-col items-center gap-2 px-5 py-6">
+                <p className="text-xs text-ink-muted">
+                  Showing {displayedReviews.length} of {reviewTotal} reviews
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => fetchReviews(reviewPage + 1)}
+                  disabled={loadingMore}
+                  className="cursor-pointer"
+                >
+                  {loadingMore ? 'Loading…' : 'Show more reviews'}
+                </Button>
+              </div>
             )}
           </div>
         </div>

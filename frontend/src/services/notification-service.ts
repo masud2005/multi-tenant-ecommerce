@@ -43,6 +43,10 @@ export interface NotificationListResponse {
     limit: number;
     totalPages: number;
     unreadCount: number;
+    hasNextPage?: boolean;
+    hasPreviousPage?: boolean;
+    /** Count per type for the current search/unread filter, plus `all` */
+    typeCounts?: Record<string, number>;
   };
 }
 
@@ -50,6 +54,9 @@ export interface QueryNotificationsParams {
   page?: number;
   limit?: number;
   unreadOnly?: boolean;
+  /** ORDER | INVENTORY | PAYMENT | SYSTEM | ... ('all' or empty = any) */
+  type?: string;
+  search?: string;
 }
 
 class NotificationService {
@@ -62,6 +69,8 @@ class NotificationService {
       if (params.page) searchParams.append('page', String(params.page));
       if (params.limit) searchParams.append('limit', String(params.limit));
       if (params.unreadOnly !== undefined) searchParams.append('unreadOnly', String(params.unreadOnly));
+      if (params.type && params.type.toLowerCase() !== 'all') searchParams.append('type', params.type);
+      if (params.search?.trim()) searchParams.append('search', params.search.trim());
 
       const queryString = searchParams.toString();
       const endpoint = `/notifications${queryString ? `?${queryString}` : ''}`;

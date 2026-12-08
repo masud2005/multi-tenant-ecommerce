@@ -50,6 +50,9 @@ export interface StaffCounters {
 
 export interface QueryStaffParams {
   search?: string;
+  /** Filter by role ID */
+  roleId?: string;
+  /** @deprecated legacy name of `roleId` (the value must be a role ID) */
   role?: string;
   status?: string;
   page?: number;

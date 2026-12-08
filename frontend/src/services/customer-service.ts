@@ -5,6 +5,10 @@ import type { Customer } from '@/types/commerce';
 // Query parameters for fetching owner customers list
 export interface OwnerCustomerQueryParams {
   search?: string;
+  /** Account status tab, filtered on the server */
+  status?: 'all' | 'active' | 'inactive';
+  /** Customer segment (VIP, LOYAL, NEW, AT_RISK, WHOLESALE) */
+  segment?: string;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
   page?: number;
@@ -24,10 +28,18 @@ export interface UpdateCustomerPayload {
   phone?: string;
 }
 
+// Customer counts per status tab (honour search / segment, ignore the status tab)
+export interface CustomerStatusCounts {
+  all: number;
+  active: number;
+  inactive: number;
+}
+
 // Response structure for paginated customer list
 export interface OwnerCustomersResponseData {
   customers: Customer[];
   meta: PaginatedMeta;
+  statusCounts?: CustomerStatusCounts;
 }
 
 interface BackendCustomerAddress {
@@ -136,6 +148,8 @@ export const customerService = {
   ): Promise<ApiResponse<OwnerCustomersResponseData>> {
     const query = new URLSearchParams();
     if (params.search?.trim()) query.set('search', params.search.trim());
+    if (params.status && params.status !== 'all') query.set('status', params.status);
+    if (params.segment) query.set('segment', params.segment);
     if (params.sortBy) query.set('sortBy', params.sortBy);
     if (params.sortOrder) query.set('sortOrder', params.sortOrder);
     if (params.page) query.set('page', String(params.page));
@@ -144,7 +158,11 @@ export const customerService = {
 
     const qs = query.toString();
     const endpoint = `/owner/customers${qs ? `?${qs}` : ''}`;
-    const res = await apiClient.get<PaginatedResponse<BackendCustomer>>(endpoint);
+    const res = await apiClient.get<
+      PaginatedResponse<BackendCustomer> & {
+        meta?: PaginatedMeta & { statusCounts?: CustomerStatusCounts };
+      }
+    >(endpoint);
 
     if (res?.data) {
       const rawList = Array.isArray(res.data) ? res.data : [];
@@ -159,8 +177,9 @@ export const customerService = {
             total: rawList.length,
             totalPages: 1,
             hasNextPage: false,
-            hasPrevPage: false,
+            hasPreviousPage: false,
           },
+          statusCounts: res.meta?.statusCounts,
         },
       };
     }
@@ -176,7 +195,7 @@ export const customerService = {
           total: 0,
           totalPages: 0,
           hasNextPage: false,
-          hasPrevPage: false,
+          hasPreviousPage: false,
         },
       },
     };

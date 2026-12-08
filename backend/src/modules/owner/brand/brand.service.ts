@@ -5,6 +5,10 @@ import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
 import {
+  MANUAL_ORDER_BY,
+  computeReorder,
+} from '../../../common/helpers/reorder.helper';
+import {
   ConflictException,
   NotFoundException,
 } from '../../../common/exceptions/business.exception';
@@ -60,10 +64,15 @@ export class BrandService {
       },
     });
 
-    if (existingBrand) {
+    if (existingBrand && !existingBrand.deletedAt) {
       throw new ConflictException(
         `Brand with slug '${slug}' already exists in this store.`,
       );
+    }
+
+    // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+    if (existingBrand?.deletedAt) {
+      await this.purgeBrand(existingBrand.id, existingBrand.logo);
     }
 
     // Upload logo to storage if provided
@@ -77,9 +86,16 @@ export class BrandService {
 
     try {
       // Create the brand in the database
+      // New brands appear at the top of the manual order
+      const top = await this.prisma.brand.aggregate({
+        where: { tenantId, deletedAt: null },
+        _min: { order: true },
+      });
+
       const brand = await this.prisma.brand.create({
         data: {
           tenantId,
+          order: (top._min.order ?? 0) - 1,
           name: dto.name,
           slug,
           description: dto.description,
@@ -140,14 +156,18 @@ export class BrandService {
           tenantId: brand.tenantId,
           slug,
           id: { not: brand.id },
-          deletedAt: null,
         },
       });
 
-      if (existingWithSlug) {
+      if (existingWithSlug && !existingWithSlug.deletedAt) {
         throw new ConflictException(
           `Brand with slug '${slug}' already exists in this store.`,
         );
+      }
+
+      // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+      if (existingWithSlug?.deletedAt) {
+        await this.purgeBrand(existingWithSlug.id, existingWithSlug.logo);
       }
     }
 
@@ -212,7 +232,7 @@ export class BrandService {
           select: { products: true },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: MANUAL_ORDER_BY,
     });
 
     return ResponseHelper.success(brands, 'Brands retrieved successfully');
@@ -258,7 +278,16 @@ export class BrandService {
     );
   }
 
-  // Delete a brand (soft delete) and clean up logo from storage
+  // Hard delete a brand row (products keep existing with brandId -> NULL) and its logo
+  private async purgeBrand(brandId: string, logo?: string | null) {
+    await this.prisma.brand.delete({ where: { id: brandId } });
+
+    if (logo) {
+      await this.storageService.deleteFile(logo).catch(() => {});
+    }
+  }
+
+  // Permanently delete a brand and clean up its logo from storage
   async remove(idOrSlug: string, tenantId?: string) {
     if (!tenantId) {
       throw new ConflictException(
@@ -278,16 +307,43 @@ export class BrandService {
       throw new NotFoundException('Brand');
     }
 
-    await this.prisma.brand.update({
-      where: { id: brand.id },
-      data: { deletedAt: new Date() },
-    });
+    await this.purgeBrand(brand.id, brand.logo);
 
-    // Clean up logo from storage if exists
-    if (brand.logo) {
-      await this.storageService.deleteFile(brand.logo).catch(() => {});
+    return ResponseHelper.success(
+      null,
+      'Brand permanently deleted successfully',
+    );
+  }
+
+  // Persist a drag & drop order (full list or a filtered subset)
+  async reorder(ids: string[], tenantId?: string) {
+    if (!tenantId) {
+      throw new ConflictException(
+        'Tenant could not be resolved from authenticated user token.',
+      );
     }
 
-    return ResponseHelper.success(null, 'Brand deleted successfully');
+    const scope = await this.prisma.brand.findMany({
+      where: { tenantId, deletedAt: null },
+      select: { id: true, slug: true, order: true },
+      orderBy: MANUAL_ORDER_BY,
+    });
+
+    const updates = computeReorder(scope, ids, 'brands');
+    if (updates.length > 0) {
+      await this.prisma.$transaction(
+        updates.map((u) =>
+          this.prisma.brand.update({
+            where: { id: u.id },
+            data: { order: u.order },
+          }),
+        ),
+      );
+    }
+
+    return ResponseHelper.success(
+      { updated: updates.length },
+      'Brand order saved successfully',
+    );
   }
 }

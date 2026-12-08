@@ -19,3 +19,23 @@ model StockMovement {
   @@index([variantId])
   @@map("stock_movements")
 }
+
+/// Back-in-stock / price-drop requests from the storefront ("Notify me").
+model ProductAlert {
+  id         String    @id @default(uuid())
+  tenantId   String
+  productId  String
+  type       String    // stock | price
+  contact    String    // as entered: email or phone
+  email      String?   // normalized email, when the contact is one
+  color      String?
+  size       String?
+  notifiedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, productId, type, notifiedAt])
+  @@map("product_alerts")
+}

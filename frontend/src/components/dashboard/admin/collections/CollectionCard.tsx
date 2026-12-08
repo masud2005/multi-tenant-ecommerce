@@ -10,6 +10,8 @@ interface CollectionCardProps {
   productCount: number;
   onEdit?: (col: CollectionItem) => void;
   onDelete?: (col: CollectionItem) => void;
+  /** Drag handle from SortableItem (null when manual sorting is off). */
+  dragHandle?: React.ReactNode;
 }
 
 export function CollectionCard({
@@ -17,9 +19,10 @@ export function CollectionCard({
   productCount,
   onEdit,
   onDelete,
+  dragHandle,
 }: CollectionCardProps) {
   return (
-    <li className="group flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-all duration-200 hover:shadow-md hover:border-line-strong relative">
+    <div className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-surface transition-all duration-200 hover:shadow-md hover:border-line-strong relative">
       {/* Top Banner Image with Aspect Ratio 16/9 */}
       <div className="relative aspect-[16/9] w-full overflow-hidden bg-subtle">
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -32,6 +35,11 @@ export function CollectionCard({
 
         {/* Top Floating Badges (Left) */}
         <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 z-10">
+          {dragHandle && (
+            <span className="flex rounded-lg border border-line/60 bg-surface/90 shadow-xs backdrop-blur-xs">
+              {dragHandle}
+            </span>
+          )}
           {collection.isFeatured && (
             <span className="inline-flex items-center gap-1 rounded-full bg-clay px-2 py-0.5 text-xs font-medium text-white shadow-xs">
               <Star className="h-3 w-3 fill-white" />
@@ -122,6 +130,6 @@ export function CollectionCard({
           </div>
         </div>
       </div>
-    </li>
+    </div>
   );
 }

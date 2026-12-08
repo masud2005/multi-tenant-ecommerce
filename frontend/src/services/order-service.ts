@@ -1,6 +1,6 @@
 // Customer Order Service - Communicates with backend /customer/orders endpoints
 import { apiClient } from './api-client';
-import type { ApiResponse } from '@/types';
+import type { ApiResponse, PaginatedMeta } from '@/types';
 import { unchangedEnvelope } from '@/types/api';
 import type {
   FulfillmentStatus,
@@ -101,6 +101,7 @@ export interface OwnerOrdersResponseData {
     unpaid: number;
     packed: number;
     shipped: number;
+    preorder?: number;
     returns: number;
     closed: number;
   };
@@ -108,7 +109,87 @@ export interface OwnerOrdersResponseData {
 
 
 
+// Query parameters for the owner payments ledger (GET /owner/orders/payments)
+export interface OwnerPaymentQueryParams {
+  search?: string;
+  method?: PaymentMethod | 'all';
+  status?: PaymentStatus | 'all';
+  startDate?: string;
+  endDate?: string;
+  page?: number;
+  limit?: number;
+}
+
+// One payment record: an MFS payment, a COD collection, or a refund (negative amount)
+export interface PaymentRecord {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  customer: string;
+  method: PaymentMethod;
+  kind: 'payment' | 'refund';
+  amount: number;
+  status: PaymentStatus;
+  at: string;
+  ref: string;
+  senderPhone: string;
+  transactionId: string;
+  codCollected: boolean;
+}
+
+// Server-computed totals for one payment method (ignores method/status filters)
+export interface PaymentMethodSummary {
+  method: PaymentMethod;
+  volume: number;
+  paidCount: number;
+  pendingCount: number;
+  /** COD only: order value still with the courier. */
+  pendingAmount: number;
+  pendingOrders: number;
+}
+
+export interface OwnerPaymentsMeta {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+  /** Record counts per method tab (lower-case method keys plus `all`). */
+  counts: Record<string, number>;
+  summary: PaymentMethodSummary[];
+}
+
+export interface OwnerPaymentsResult {
+  items: PaymentRecord[];
+  meta: OwnerPaymentsMeta;
+}
+
+interface BackendPaymentRecord {
+  id: string;
+  orderId: string;
+  orderNumber?: string;
+  customer?: string;
+  method?: string;
+  kind?: string;
+  amount?: number | string;
+  status?: string;
+  at?: string;
+  ref?: string;
+  senderPhone?: string;
+  transactionId?: string;
+  codCollected?: boolean;
+}
+
+interface BackendPaymentsResponse {
+  data?: BackendPaymentRecord[];
+  meta?: Partial<Omit<OwnerPaymentsMeta, 'summary'>> & {
+    summary?: Array<Partial<PaymentMethodSummary> & { method?: string }>;
+  };
+}
+
 interface BackendOrderLine {
+  id?: string;
   productId?: string;
   variantId?: string;
   title?: string;
@@ -118,6 +199,7 @@ interface BackendOrderLine {
   sku?: string;
   price?: number | string;
   qty?: number | string;
+  backorderedQty?: number | string;
 }
 
 interface BackendStamp {
@@ -156,6 +238,7 @@ interface BackendOrderList {
     unpaid: number;
     packed: number;
     shipped: number;
+    preorder?: number;
     returns: number;
     closed: number;
   };
@@ -210,6 +293,7 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
     phone: item.phone || '',
     createdAt: toIsoDate(item.createdAt),
     items: (item.items || []).map((i) => ({
+      id: i.id || undefined,
       productId: i.productId || '',
       variantId: i.variantId || '',
       title: i.title || '',
@@ -219,6 +303,7 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
       sku: i.sku || '',
       price: Number(i.price) || 0,
       qty: Number(i.qty) || 1,
+      backorderedQty: Number(i.backorderedQty) || 0,
     })),
     subtotal: Number(item.subtotal) || 0,
     discount: Number(item.discount) || 0,
@@ -286,6 +371,14 @@ export function mapBackendOrderToFrontend(item: BackendOrder): Order {
     customerNote: item.customerNote || undefined,
   };
 }
+
+export type CustomerOrderGroup = 'all' | 'active' | 'delivered' | 'returns' | 'cancelled';
+
+export interface CustomerOrdersPage {
+  items: Order[];
+  meta: PaginatedMeta;
+  counts: Record<CustomerOrderGroup, number>;
+}
 
 export const orderService = {
   // ----------------------------------------------------
@@ -320,6 +413,43 @@ export const orderService = {
       success: true,
       data: [],
       message: res?.message || 'Orders retrieved',
+    };
+  },
+
+  // 2b. One page of the customer's orders (newest first) with tab counts
+  async getCustomerOrdersPage(
+    params: { page?: number; limit?: number; group?: CustomerOrderGroup } = {},
+  ): Promise<CustomerOrdersPage> {
+    const qs = new URLSearchParams();
+    qs.set('page', String(params.page ?? 1));
+    qs.set('limit', String(params.limit ?? 10));
+    if (params.group && params.group !== 'all') qs.set('group', params.group);
+    const res = await apiClient.get<
+      ApiResponse<BackendOrder[]> & {
+        meta?: PaginatedMeta & { counts?: Partial<Record<CustomerOrderGroup, number>> };
+      }
+    >(`/customer/orders?${qs.toString()}`);
+    if (!Array.isArray(res?.data)) throw new Error('Invalid orders response');
+    const page = params.page ?? 1;
+    const limit = params.limit ?? 10;
+    const meta = res.meta;
+    return {
+      items: res.data.map(mapBackendOrderToFrontend),
+      meta: {
+        total: meta?.total ?? res.data.length,
+        page: meta?.page ?? page,
+        limit: meta?.limit ?? limit,
+        totalPages: meta?.totalPages ?? 1,
+        hasNextPage: meta?.hasNextPage ?? false,
+        hasPreviousPage: meta?.hasPreviousPage ?? page > 1,
+      },
+      counts: {
+        all: meta?.counts?.all ?? meta?.total ?? res.data.length,
+        active: meta?.counts?.active ?? 0,
+        delivered: meta?.counts?.delivered ?? 0,
+        returns: meta?.counts?.returns ?? 0,
+        cancelled: meta?.counts?.cancelled ?? 0,
+      },
     };
   },
 
@@ -395,6 +525,72 @@ export const orderService = {
     }
 
     return unchangedEnvelope<OwnerOrdersResponseData>(res);
+  },
+
+  // 4b. Paginated payment records with server-side filters and summary totals (Owner)
+  async getOwnerPayments(
+    params: OwnerPaymentQueryParams = {},
+    init?: { signal?: AbortSignal },
+  ): Promise<OwnerPaymentsResult> {
+    const query = new URLSearchParams();
+    if (params.search?.trim()) query.set('search', params.search.trim());
+    if (params.method && params.method !== 'all') query.set('method', params.method.toUpperCase());
+    if (params.status && params.status !== 'all') query.set('status', params.status.toUpperCase());
+    if (params.startDate) query.set('startDate', params.startDate);
+    if (params.endDate) query.set('endDate', params.endDate);
+    const page = params.page ?? 1;
+    const limit = params.limit ?? 25;
+    query.set('page', String(page));
+    query.set('limit', String(limit));
+
+    const res = await apiClient.get<BackendPaymentsResponse>(
+      `/owner/orders/payments?${query.toString()}`,
+      undefined,
+      init?.signal,
+    );
+    const list = res?.data;
+    if (!Array.isArray(list)) throw new Error('Invalid payments response');
+    const meta = res?.meta;
+
+    const counts: Record<string, number> = {};
+    for (const [key, value] of Object.entries(meta?.counts || {})) {
+      counts[key.toLowerCase()] = Number(value) || 0;
+    }
+
+    return {
+      items: list.map((r) => ({
+        id: r.id,
+        orderId: r.orderId,
+        orderNumber: r.orderNumber || '',
+        customer: r.customer || '—',
+        method: (r.method?.toLowerCase() || 'unknown') as PaymentMethod,
+        kind: r.kind === 'refund' ? 'refund' : 'payment',
+        amount: Number(r.amount) || 0,
+        status: (r.status?.toLowerCase() || 'pending') as PaymentStatus,
+        at: r.at || '',
+        ref: r.ref || '—',
+        senderPhone: r.senderPhone || '',
+        transactionId: r.transactionId || '',
+        codCollected: !!r.codCollected,
+      })),
+      meta: {
+        total: meta?.total ?? list.length,
+        page: meta?.page ?? page,
+        limit: meta?.limit ?? limit,
+        totalPages: meta?.totalPages ?? 1,
+        hasNextPage: meta?.hasNextPage ?? false,
+        hasPreviousPage: meta?.hasPreviousPage ?? page > 1,
+        counts,
+        summary: (meta?.summary || []).map((s) => ({
+          method: (s.method?.toLowerCase() || 'unknown') as PaymentMethod,
+          volume: Number(s.volume) || 0,
+          paidCount: Number(s.paidCount) || 0,
+          pendingCount: Number(s.pendingCount) || 0,
+          pendingAmount: Number(s.pendingAmount) || 0,
+          pendingOrders: Number(s.pendingOrders) || 0,
+        })),
+      },
+    };
   },
 
   // 5. Get full single order details by id or order number (Owner)

@@ -37,5 +37,6 @@ model Category {
   // একই প্যারেন্টের আন্ডারে একই নামের সাব-ক্যাটাগরি ডুপ্লিকেট হওয়া বন্ধ করবে
   @@unique([tenantId, parentId, name])
   @@index([tenantId, deletedAt])
+  @@index([tenantId, parentId, order])
   @@map("categories")
 }

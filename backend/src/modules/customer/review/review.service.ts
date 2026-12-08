@@ -319,7 +319,15 @@ export class ReviewService {
   async getMyReviews(
     tenantId: string | undefined,
     userId: string | null | undefined,
+    opts: { page?: number; limit?: number } = {},
   ) {
+    // With page/limit the review list is paginated (meta added); without, all (legacy)
+    const paginate = opts.page !== undefined || opts.limit !== undefined;
+    const page = Math.max(1, Math.floor(Number(opts.page) || 1));
+    const limit = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(opts.limit) || 10)),
+    );
     if (!userId) {
       throw new UnauthorizedException('Please sign in to view your reviews');
     }
@@ -332,62 +340,78 @@ export class ReviewService {
 
     if (!resolvedCustomerId) {
       return ResponseHelper.success(
-        { reviews: [], reviewableProducts: [] },
+        {
+          reviews: [],
+          reviewableProducts: [],
+          pagination: ResponseHelper.buildPaginationMeta(0, page, limit),
+        },
         'No customer reviews found',
       );
     }
 
-    const [reviews, deliveredItems] = await Promise.all([
-      this.prisma.review.findMany({
-        where: {
-          tenantId: resolvedTenantId,
-          customerId: resolvedCustomerId,
-          deletedAt: null,
-        },
-        include: {
-          product: {
-            select: {
-              id: true,
-              title: true,
-              slug: true,
-              images: true,
-              price: true,
-              salePrice: true,
-            },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.orderItem.findMany({
-        where: {
-          productId: { not: null },
-          order: {
-            tenantId: resolvedTenantId,
-            customerId: resolvedCustomerId,
-            deletedAt: null,
-            status: OrderStatus.DELIVERED,
-          },
-          product: {
-            deletedAt: null,
-          },
-        },
-        select: {
-          productId: true,
-          product: {
-            select: {
-              id: true,
-              title: true,
-              slug: true,
-              images: true,
-              price: true,
-              salePrice: true,
-            },
-          },
-        },
-      }),
-    ]);
+    const reviewWhere: Prisma.ReviewWhereInput = {
+      tenantId: resolvedTenantId,
+      customerId: resolvedCustomerId,
+      deletedAt: null,
+    };
 
-    const reviewedProductIds = new Set(reviews.map((r) => r.productId));
+    const [reviews, totalReviews, reviewedRows, deliveredItems] =
+      await Promise.all([
+        this.prisma.review.findMany({
+          where: reviewWhere,
+          include: {
+            product: {
+              select: {
+                id: true,
+                title: true,
+                slug: true,
+                images: true,
+                price: true,
+                salePrice: true,
+              },
+            },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+          ...(paginate ? { skip: (page - 1) * limit, take: limit } : {}),
+        }),
+        this.prisma.review.count({ where: reviewWhere }),
+        // Every reviewed product id (ids only), so reviewables stay exact when paginated
+        this.prisma.review.findMany({
+          where: reviewWhere,
+          select: { productId: true },
+          distinct: ['productId'],
+        }),
+        this.prisma.orderItem.findMany({
+          distinct: ['productId'],
+          where: {
+            productId: { not: null },
+            order: {
+              tenantId: resolvedTenantId,
+              customerId: resolvedCustomerId,
+              deletedAt: null,
+              status: OrderStatus.DELIVERED,
+            },
+            product: {
+              deletedAt: null,
+            },
+          },
+          select: {
+            productId: true,
+            product: {
+              select: {
+                id: true,
+                title: true,
+                slug: true,
+                images: true,
+                price: true,
+                salePrice: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+    const reviewedProductIds = new Set(reviewedRows.map((r) => r.productId));
     const reviewableMap = new Map<
       string,
       NonNullable<(typeof deliveredItems)[number]['product']>
@@ -405,6 +429,11 @@ export class ReviewService {
       {
         reviews,
         reviewableProducts: Array.from(reviewableMap.values()),
+        pagination: ResponseHelper.buildPaginationMeta(
+          totalReviews,
+          paginate ? page : 1,
+          paginate ? limit : Math.max(totalReviews, 1),
+        ),
       },
       'Customer reviews retrieved successfully',
     );
@@ -423,7 +452,10 @@ export class ReviewService {
     );
 
     const page = query.page && query.page > 0 ? query.page : 1;
-    const limit = query.limit && query.limit > 0 ? query.limit : 50;
+    const limit = Math.min(
+      100,
+      query.limit && query.limit > 0 ? query.limit : 50,
+    );
     const skip = (page - 1) * limit;
 
     let orderBy: Prisma.ReviewOrderByWithRelationInput = { createdAt: 'desc' };
@@ -457,28 +489,47 @@ export class ReviewService {
       where.rating = query.rating;
     }
 
+    if (query.ratings?.length) {
+      where.rating = { in: query.ratings.map(Number) };
+    }
+
     if (query.withPhotosOnly) {
       where.photos = { isEmpty: false };
     }
 
-    const [reviews, totalCount, allProductReviews] = await Promise.all([
+    // "With description": body of at least 15 characters (not expressible in a
+    // Prisma filter, so the matching ids come from one small SQL query)
+    if (query.withDescription) {
+      const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "reviews"
+        WHERE "productId" = ${product.id}
+          AND "deletedAt" IS NULL
+          AND char_length(btrim("body")) >= 15`;
+      where.id = { in: rows.map((r) => r.id) };
+    }
+
+    const publishedWhere: Prisma.ReviewWhereInput = {
+      productId: product.id,
+      status: ReviewStatus.PUBLISHED,
+      deletedAt: null,
+    };
+
+    // Stats are aggregated in the database (no full review load)
+    const [reviews, totalCount, byRating, withPhotosCount] = await Promise.all([
       this.prisma.review.findMany({
         where,
-        orderBy,
+        orderBy: [orderBy, { id: 'asc' }],
         skip,
         take: limit,
       }),
       this.prisma.review.count({ where }),
-      this.prisma.review.findMany({
-        where: {
-          productId: product.id,
-          status: ReviewStatus.PUBLISHED,
-          deletedAt: null,
-        },
-        select: {
-          rating: true,
-          photos: true,
-        },
+      this.prisma.review.groupBy({
+        by: ['rating'],
+        where: publishedWhere,
+        _count: { _all: true },
+      }),
+      this.prisma.review.count({
+        where: { ...publishedWhere, photos: { isEmpty: false } },
       }),
     ]);
 
@@ -490,18 +541,16 @@ export class ReviewService {
       1: 0,
     };
     let totalScore = 0;
-    let withPhotosCount = 0;
+    let totalReviews = 0;
 
-    allProductReviews.forEach((r) => {
+    byRating.forEach((r) => {
       const star = Math.min(5, Math.max(1, r.rating));
-      distribution[star] = (distribution[star] || 0) + 1;
-      totalScore += star;
-      if (r.photos && r.photos.length > 0) {
-        withPhotosCount++;
-      }
+      const n = r._count._all;
+      distribution[star] = (distribution[star] || 0) + n;
+      totalScore += star * n;
+      totalReviews += n;
     });
 
-    const totalReviews = allProductReviews.length;
     const averageRating =
       totalReviews > 0 ? Number((totalScore / totalReviews).toFixed(1)) : 0;
 

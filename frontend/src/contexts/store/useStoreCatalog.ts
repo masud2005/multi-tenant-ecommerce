@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { CategoryItemData, Product } from '@/types/commerce';
 import type { CollectionItem } from '@/types/collection';
 import {
@@ -14,12 +14,75 @@ import {
 
 export function useStoreCatalog(storefront: boolean) {
   const [isStoreLoading, setIsStoreLoading] = useState(true);
-  const [isProductsLoading, setIsProductsLoading] = useState(true);
   const [isCategoriesLoading, setIsCategoriesLoading] = useState(true);
   const [isCollectionsLoading, setIsCollectionsLoading] = useState(true);
 
-  // Initialize with strictly empty state - NO mock/fake seed data!
+  // Product registry: only the products this session actually needs
+  // (cart, wishlist, compare, quick view, pages that registered their results).
+  // The full catalog is never downloaded; lists are paginated on the server.
   const [products, setProducts] = useState<Product[]>([]);
+  /** Ids/slugs that were requested but do not exist (or are not published) */
+  const [missingIds, setMissingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingLookups, setPendingLookups] = useState(0);
+  const knownRef = useRef<Set<string>>(new Set());
+  const missingRef = useRef<Set<string>>(new Set());
+  const inFlightRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    knownRef.current = new Set(products.flatMap((p) => [p.id, p.slug]));
+  }, [products]);
+
+  /** Add or refresh products in the registry (newest data wins). */
+  const registerProducts = useCallback((list: Product[]) => {
+    if (!list.length) return;
+    list.forEach((p) => {
+      knownRef.current.add(p.id);
+      knownRef.current.add(p.slug);
+    });
+    setProducts((prev) => {
+      const byId = new Map(prev.map((p) => [p.id, p]));
+      list.forEach((p) => byId.set(p.id, p));
+      return Array.from(byId.values());
+    });
+  }, []);
+
+  /** Load any of these products (ids or slugs) that are not in the registry yet. */
+  const ensureProducts = useCallback(
+    async (ids: Array<string | null | undefined>) => {
+      const need = Array.from(new Set(ids.filter((x): x is string => !!x))).filter(
+        (id) =>
+          !knownRef.current.has(id) &&
+          !missingRef.current.has(id) &&
+          !inFlightRef.current.has(id),
+      );
+      if (need.length === 0) return;
+
+      need.forEach((id) => inFlightRef.current.add(id));
+      setPendingLookups((n) => n + 1);
+      try {
+        for (let i = 0; i < need.length; i += 100) {
+          const chunk = need.slice(i, i + 100);
+          const res = await productService.listProducts({ ids: chunk, limit: 100 }, storefront);
+          registerProducts(res.items);
+          const found = new Set(res.items.flatMap((p) => [p.id, p.slug]));
+          const notFound = chunk.filter((id) => !found.has(id));
+          if (notFound.length) {
+            notFound.forEach((id) => missingRef.current.add(id));
+            setMissingIds(new Set(missingRef.current));
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load products:', err);
+        // Do not retry in a loop; a later page load will try again
+        need.forEach((id) => missingRef.current.add(id));
+        setMissingIds(new Set(missingRef.current));
+      } finally {
+        need.forEach((id) => inFlightRef.current.delete(id));
+        setPendingLookups((n) => n - 1);
+      }
+    },
+    [storefront, registerProducts],
+  );
   const [categories, setCategories] = useState<CategoryItemData[]>([]);
   const [collections, setCollections] = useState<CollectionItem[]>([]);
 
@@ -62,22 +125,6 @@ export function useStoreCatalog(storefront: boolean) {
         }
       };
 
-      // 2. Fetch Products independently
-      const fetchProducts = async () => {
-        try {
-          const prodRes = await productService.getProducts(undefined, storefront);
-          if (!isMounted) return;
-
-          if (prodRes && Array.isArray(prodRes) && prodRes.length > 0) {
-            setProducts(prodRes);
-          }
-        } catch (err) {
-          console.error('Failed to load real products:', err);
-        } finally {
-          if (isMounted) setIsProductsLoading(false);
-        }
-      };
-
       // 3. Fetch Collections independently
       const fetchCollections = async () => {
         try {
@@ -104,6 +151,7 @@ export function useStoreCatalog(storefront: boolean) {
               isActive: c.isActive,
               seoTitle: c.seoTitle || undefined,
               seoDescription: c.seoDescription || undefined,
+              productCount: c.productCount,
               startsAt: c.startsAt || undefined,
               endsAt: c.endsAt || undefined,
             }));
@@ -119,7 +167,7 @@ export function useStoreCatalog(storefront: boolean) {
         }
       };
 
-      await Promise.allSettled([fetchCategories(), fetchProducts(), fetchCollections()]);
+      await Promise.allSettled([fetchCategories(), fetchCollections()]);
       if (isMounted) {
         setIsStoreLoading(false);
       }
@@ -268,7 +316,11 @@ export function useStoreCatalog(storefront: boolean) {
 
   return {
     isStoreLoading,
-    isProductsLoading,
+    /** A product lookup is in flight */
+    isProductsLoading: pendingLookups > 0,
+    missingIds,
+    ensureProducts,
+    registerProducts,
     isCategoriesLoading,
     isCollectionsLoading,
     products,

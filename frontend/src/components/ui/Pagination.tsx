@@ -12,6 +12,8 @@ export interface PaginationProps {
   totalItems?: number;
   pageSize?: number;
   showItemCount?: boolean;
+  /** Plural noun in "Showing 1–12 of 48 …" (default: products) */
+  itemLabel?: string;
 }
 
 export function Pagination({
@@ -22,6 +24,7 @@ export function Pagination({
   totalItems,
   pageSize,
   showItemCount = true,
+  itemLabel = 'products',
 }: PaginationProps) {
   if (totalPages <= 1) return null;
 
@@ -75,7 +78,7 @@ export function Pagination({
       {showItemCount && totalItems !== undefined && startItem && endItem ? (
         <p className="text-xs text-ink-muted">
           Showing <span className="font-medium text-ink tabular-nums">{startItem}–{endItem}</span> of{' '}
-          <span className="font-medium text-ink tabular-nums">{totalItems}</span> products
+          <span className="font-medium text-ink tabular-nums">{totalItems}</span> {itemLabel}
         </p>
       ) : (
         <div className="hidden sm:block" />

@@ -2,14 +2,14 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useMemo, useState, useEffect, useCallback, Suspense } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 import Link from 'next/link';
 import { Download, Search, ShoppingCart, RefreshCw, Loader2, Eye, ChevronRight } from 'lucide-react';
 import { useStore } from '@/contexts/StoreContext';
 import { useAdmin } from '@/contexts/AdminContext';
-import { orderService } from '@/services/order-service';
+import { orderService, type OwnerOrderQueryParams } from '@/services/order-service';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { DataTable, type Column } from '@/components/dashboard/shared/DataTable';
 import { BulkBar } from '@/components/dashboard/shared/BulkBar';
@@ -19,25 +19,17 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/button';
 import { PaymentMark } from '@/components/ui/PaymentMark';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { fulfillmentMeta, orderStatusMeta, paymentStatusMeta } from '@/utils/status';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { fulfillmentMeta, orderStatusMeta } from '@/utils/status';
 import { formatBDT, formatDateTime } from '@/utils/format';
+import type { PaginatedMeta } from '@/types/api';
 import type { Order, OrderStatus, PaymentMethod } from '@/types/commerce';
 
-type Tab = 'all' | 'unfulfilled' | 'unpaid' | 'packed' | 'shipped' | 'returns' | 'closed';
+type Tab = 'all' | 'unfulfilled' | 'unpaid' | 'packed' | 'shipped' | 'preorder' | 'returns' | 'closed';
 
-const tabFilter: Record<Tab, (o: Order) => boolean> = {
-  all: () => true,
-  unfulfilled: (o) =>
-    (o.fulfillmentStatus === 'unfulfilled' || ['confirmed', 'processing', 'pending_payment'].includes(o.status)) &&
-    !['delivered', 'cancelled', 'failed'].includes(o.status),
-  unpaid: (o) =>
-    (o.paymentStatus !== 'paid' || o.status === 'pending_payment') &&
-    !['cancelled', 'failed'].includes(o.status),
-  packed: (o) => o.status === 'packed',
-  shipped: (o) => ['shipped', 'out_for_delivery'].includes(o.status),
-  returns: (o) => ['return_requested', 'returned', 'refunded', 'partially_refunded'].includes(o.status),
-  closed: (o) => ['delivered', 'cancelled', 'failed'].includes(o.status),
-};
+const PAGE_SIZE = 25;
+const EXPORT_PAGE_SIZE = 100;
 
 function OrdersContent() {
   const { setOrderStatus } = useStore();
@@ -50,10 +42,14 @@ function OrdersContent() {
   const [method, setMethod] = useState<'all' | PaymentMethod>('all');
   const [channel, setChannel] = useState<'all' | 'online' | 'manual'>('all');
   const [selected, setSelected] = useState<string[]>([]);
-  
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(q.trim(), 350);
+
   // Real backend order data state
   const [liveOrders, setLiveOrders] = useState<Order[]>([]);
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isExporting, setIsExporting] = useState(false);
   const [isBulkUpdating, setIsBulkUpdating] = useState(false);
   const [serverCounts, setServerCounts] = useState<{
     all: number;
@@ -61,6 +57,7 @@ function OrdersContent() {
     unpaid: number;
     packed: number;
     shipped: number;
+    preorder?: number;
     returns: number;
     closed: number;
   }>({
@@ -73,54 +70,81 @@ function OrdersContent() {
     closed: 0,
   });
 
-  // Fetch real store orders from backend with search and filters
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo<OwnerOrderQueryParams>(
+    () => ({
+      search: search || undefined,
+      tab: tab !== 'all' ? tab : undefined,
+      paymentMethod: method !== 'all' ? method : undefined,
+      channel: channel !== 'all' ? channel : undefined,
+    }),
+    [search, tab, method, channel],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+    setSelected([]);
+  }
+
+  // Fetch one page of store orders from the backend
+  const requestId = useRef(0);
   const fetchOrders = useCallback(async () => {
+    const id = ++requestId.current;
+    setIsLoading(true);
     try {
-      setIsLoading(true);
       const res = await orderService.getOwnerOrders({
-        search: q.trim() || undefined,
-        tab: tab !== 'all' ? tab : undefined,
-        paymentMethod: method !== 'all' ? method : undefined,
-        channel: channel !== 'all' ? channel : undefined,
-        limit: 100,
+        ...listQuery,
+        page,
+        limit: PAGE_SIZE,
       });
+      if (id !== requestId.current) return; // a newer request is in flight
 
       if (res?.data?.orders) {
+        const pagination = res.data.pagination;
+        const totalPages = Math.max(0, Number(pagination?.totalPages) || 0);
+        // Page beyond the end (e.g. after orders moved tab): step back
+        if (res.data.orders.length === 0 && page > 1 && totalPages < page) {
+          setPage(Math.max(1, totalPages));
+          return;
+        }
         setLiveOrders(res.data.orders);
+        const total = Number(pagination?.total) || 0;
+        const limit = Number(pagination?.limit) || PAGE_SIZE;
+        setMeta({
+          total,
+          page,
+          limit,
+          totalPages,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        });
         if (res.data.counts) {
           setServerCounts(res.data.counts);
         }
       } else {
         setLiveOrders([]);
+        setMeta(null);
         toast.error('Could not load orders');
       }
     } catch (err: unknown) {
+      if (id !== requestId.current) return;
       console.warn('Could not fetch owner orders from backend:', err);
       setLiveOrders([]);
+      setMeta(null);
       toast.error(asApiError(err).message || 'Could not load orders');
     } finally {
-      setIsLoading(false);
+      if (id === requestId.current) setIsLoading(false);
     }
-  }, [q, tab, method, channel]);
+  }, [listQuery, page]);
 
-  // Initial and reactive fetch with debounce for search
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchOrders();
-    }, 250);
-    return () => clearTimeout(timer);
+    fetchOrders();
   }, [fetchOrders]);
 
-  // Client-side filtering fallback for maximum responsiveness
-  const rows = useMemo(() => {
-    return liveOrders.filter(
-      (o) =>
-        (tabFilter[tab] ?? tabFilter.all)(o) &&
-        (method === 'all' || o.paymentMethod === method) &&
-        (channel === 'all' || o.channel === channel) &&
-        (!q || `${o.number} ${o.customerName} ${o.phone} ${o.email}`.toLowerCase().includes(q.toLowerCase()))
-    );
-  }, [liveOrders, tab, method, channel, q]);
+  const rows = liveOrders;
 
   // Bulk status update with backend synchronization
   const bulkStatus = async (status: OrderStatus, label: string) => {
@@ -236,20 +260,54 @@ function OrdersContent() {
     },
   ];
 
-  // Helper to compute counts prioritizing server counts if available
-  const count = (t: Tab) => {
-    if (serverCounts && typeof serverCounts[t] === 'number') {
-      return serverCounts[t];
-    }
-    return liveOrders.filter(tabFilter[t]).length;
-  };
+  // Tab counters come from the server (current search/filters, every tab)
+  const count = (t: Tab) => serverCounts[t] ?? 0;
 
-  const totalOrdersCount = serverCounts.all > 0 ? serverCounts.all : liveOrders.length;
+  const totalOrdersCount = serverCounts.all;
   const unfulfilledCount = count('unfulfilled');
 
-  // Dynamic real CSV export of filtered orders
-  const handleExportOrders = () => {
-    if (rows.length === 0) {
+  // Fetch every order matching the current view (walks all pages)
+  const fetchAllMatchingOrders = async (): Promise<Order[]> => {
+    const all: Order[] = [];
+    let p = 1;
+    let totalPages = 1;
+    while (p <= totalPages) {
+      const res = await orderService.getOwnerOrders({
+        ...listQuery,
+        page: p,
+        limit: EXPORT_PAGE_SIZE,
+      });
+      const batch = res?.data?.orders;
+      if (!Array.isArray(batch)) {
+        throw new Error(res?.message || 'Could not load orders for export');
+      }
+      all.push(...batch);
+      totalPages = Math.max(1, Number(res?.data?.pagination?.totalPages) || 1);
+      if (batch.length === 0) break;
+      p += 1;
+      if (p > 500) break;
+    }
+    return all;
+  };
+
+  // CSV export of all orders matching the current filters
+  const handleExportOrders = async () => {
+    if (!meta || meta.total === 0) {
+      toast.error('No orders to export in current view');
+      return;
+    }
+
+    setIsExporting(true);
+    let exportRows: Order[];
+    try {
+      exportRows = await fetchAllMatchingOrders();
+    } catch (err: unknown) {
+      toast.error(asApiError(err).message || 'Could not export orders');
+      setIsExporting(false);
+      return;
+    }
+    setIsExporting(false);
+    if (exportRows.length === 0) {
       toast.error('No orders to export in current view');
       return;
     }
@@ -277,7 +335,7 @@ function OrdersContent() {
 
     const csvRows = [headers.join(',')];
 
-    for (const o of rows) {
+    for (const o of exportRows) {
       const itemsSummary = o.items.map((i) => `${i.title} (${i.qty}x)`).join('; ');
       const address = [o.shippingAddress?.line1, o.shippingAddress?.area, o.shippingAddress?.district]
         .filter(Boolean)
@@ -318,7 +376,7 @@ function OrdersContent() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    toast.success(`Exported ${rows.length} orders successfully!`);
+    toast.success(`Exported ${exportRows.length} orders successfully!`);
   };
 
   return (
@@ -344,9 +402,15 @@ function OrdersContent() {
               variant="secondary"
               size="sm"
               onClick={handleExportOrders}
+              disabled={isExporting}
               className="cursor-pointer"
             >
-              <Download className="h-4 w-4 mr-1" aria-hidden /> Export CSV
+              {isExporting ? (
+                <Loader2 className="h-4 w-4 mr-1 animate-spin" aria-hidden />
+              ) : (
+                <Download className="h-4 w-4 mr-1" aria-hidden />
+              )}{' '}
+              Export CSV
             </GuardedButton>
           </div>
         }
@@ -367,6 +431,7 @@ function OrdersContent() {
               { value: 'unpaid', label: 'Unpaid', count: count('unpaid') },
               { value: 'packed', label: 'Ready to ship', count: count('packed') },
               { value: 'shipped', label: 'In transit', count: count('shipped') },
+              { value: 'preorder', label: 'Pre-order', count: count('preorder') },
               { value: 'returns', label: 'Returns', count: count('returns') },
               { value: 'closed', label: 'Closed', count: count('closed') },
             ]}
@@ -448,6 +513,21 @@ function OrdersContent() {
                 </div>
               </div>
             )}
+          />
+        )}
+
+        {meta && meta.totalPages > 1 && (
+          <Pagination
+            className="border-t border-line px-4 pt-3 pb-3"
+            currentPage={page}
+            totalPages={meta.totalPages}
+            totalItems={meta.total}
+            pageSize={meta.limit}
+            itemLabel="orders"
+            onPageChange={(p) => {
+              setSelected([]);
+              setPage(p);
+            }}
           />
         )}
       </div>

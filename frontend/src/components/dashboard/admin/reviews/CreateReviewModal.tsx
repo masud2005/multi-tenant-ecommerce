@@ -4,12 +4,17 @@
 import { asApiError } from '@/lib/api-error';
 import React, { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Star, X, Plus, Sparkles } from 'lucide-react';
+import { Star, X, Plus, Sparkles, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { reviewService } from '@/services/review-service';
 import { productService } from '@/services/product-service';
 import type { Review, CreateOwnerReviewPayload } from '@/types/review';
 import { cn } from '@/utils/cn';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+
+const PRODUCT_PAGE_SIZE = 20;
+
+type ProductOption = { id: string; title: string };
 
 interface CreateReviewModalProps {
   open: boolean;
@@ -30,9 +35,22 @@ export function CreateReviewModal({
   const [verified, setVerified] = useState(false);
   const [status, setStatus] = useState<'PUBLISHED' | 'HIDDEN'>('PUBLISHED');
   const [submitting, setSubmitting] = useState(false);
-  const [products, setProducts] = useState<Array<{ id: string; title: string }>>([]);
+  const [selectedProduct, setSelectedProduct] = useState<ProductOption | null>(null);
+  const [productQuery, setProductQuery] = useState('');
+  const productSearch = useDebouncedValue(productQuery.trim(), 350);
+  const [productPage, setProductPage] = useState(1);
+  const [products, setProducts] = useState<ProductOption[]>([]);
+  const [productHasMore, setProductHasMore] = useState(false);
   const [loadingProducts, setLoadingProducts] = useState(false);
 
+  // A new search starts again from page 1 (reset during render: no extra request)
+  const [prevProductSearch, setPrevProductSearch] = useState(productSearch);
+  if (prevProductSearch !== productSearch) {
+    setPrevProductSearch(productSearch);
+    setProductPage(1);
+  }
+
+  // Server-searched product picker: one page of 20 at a time
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -40,18 +58,25 @@ export function CreateReviewModal({
     (async () => {
       setLoadingProducts(true);
       try {
-        const list = await productService.getProducts();
-        if (!cancelled) {
-          setProducts(
-            (list || []).map((p) => ({
-              id: p.id,
-              title: p.title,
-            })),
-          );
-        }
+        const res = await productService.listProducts({
+          search: productSearch || undefined,
+          limit: PRODUCT_PAGE_SIZE,
+          page: productPage,
+        });
+        if (cancelled) return;
+        const batch = res.items.map((p) => ({ id: p.id, title: p.title }));
+        setProducts((prev) => {
+          if (productPage === 1) return batch;
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...batch.filter((p) => !seen.has(p.id))];
+        });
+        setProductHasMore(res.meta.page < res.meta.totalPages);
       } catch (err) {
         console.warn('Failed to load products for review modal:', err);
-        if (!cancelled) setProducts([]);
+        if (!cancelled && productPage === 1) {
+          setProducts([]);
+          setProductHasMore(false);
+        }
       } finally {
         if (!cancelled) setLoadingProducts(false);
       }
@@ -60,7 +85,7 @@ export function CreateReviewModal({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, productSearch, productPage]);
 
   if (!open) return null;
 
@@ -101,6 +126,8 @@ export function CreateReviewModal({
         setBody('');
         setLocationOrSize('');
         setProductId('');
+        setSelectedProduct(null);
+        setProductQuery('');
         setVerified(false);
         setStatus('PUBLISHED');
       } else {
@@ -145,22 +172,72 @@ export function CreateReviewModal({
             <label className="block text-xs font-semibold text-ink uppercase tracking-wider mb-1">
               Product <span className="text-red-500">*</span>
             </label>
-            <select
-              required
-              value={productId}
-              onChange={(e) => setProductId(e.target.value)}
-              disabled={loadingProducts}
-              className="w-full rounded-xl border border-line bg-canvas px-3.5 py-2 text-sm text-ink focus:border-ink focus:outline-none"
-            >
-              <option value="">
-                {loadingProducts ? 'Loading products…' : 'Select a product'}
-              </option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title}
-                </option>
-              ))}
-            </select>
+            {selectedProduct && productId === selectedProduct.id ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-canvas px-3.5 py-2 text-sm text-ink">
+                <span className="truncate font-medium">{selectedProduct.title}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedProduct(null);
+                    setProductId('');
+                  }}
+                  className="shrink-0 text-xs font-medium text-ink-muted hover:text-ink cursor-pointer"
+                >
+                  Change
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                    aria-hidden
+                  />
+                  <input
+                    type="search"
+                    value={productQuery}
+                    onChange={(e) => setProductQuery(e.target.value)}
+                    placeholder="Search products by name…"
+                    aria-label="Search products"
+                    className="w-full rounded-xl border border-line bg-canvas py-2 pl-9 pr-3.5 text-sm text-ink placeholder:text-ink-muted focus:border-ink focus:outline-none"
+                  />
+                </div>
+                <div
+                  role="listbox"
+                  aria-label="Products"
+                  className="max-h-52 overflow-y-auto rounded-xl border border-line bg-canvas"
+                >
+                  {products.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="option"
+                      aria-selected={productId === p.id}
+                      onClick={() => {
+                        setSelectedProduct(p);
+                        setProductId(p.id);
+                      }}
+                      className="block w-full truncate px-3.5 py-2 text-left text-sm text-ink hover:bg-subtle cursor-pointer"
+                    >
+                      {p.title}
+                    </button>
+                  ))}
+                  {loadingProducts ? (
+                    <p className="px-3.5 py-2 text-xs text-ink-muted">Loading products…</p>
+                  ) : products.length === 0 ? (
+                    <p className="px-3.5 py-2 text-xs text-ink-muted">No products found</p>
+                  ) : productHasMore ? (
+                    <button
+                      type="button"
+                      onClick={() => setProductPage((p) => p + 1)}
+                      className="block w-full px-3.5 py-2 text-left text-xs font-medium text-ink-muted hover:text-ink cursor-pointer"
+                    >
+                      Load more products
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )}
           </div>
 
           <div>

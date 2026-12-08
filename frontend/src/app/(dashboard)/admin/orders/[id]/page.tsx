@@ -454,6 +454,11 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                     <p className="text-xs text-ink-muted truncate">
                       {(i.color || i.size) ? `${i.color || ''} ${i.size ? `/ ${i.size}` : ''} · ` : ''}SKU: {i.sku || 'N/A'}
                     </p>
+                    {(i.backorderedQty ?? 0) > 0 && !['cancelled', 'failed', 'refunded'].includes(order.status) && (
+                      <span className="mt-1 inline-flex rounded bg-info/10 px-1.5 py-0.5 text-[11px] font-medium text-info">
+                        Pre-order · {i.backorderedQty} awaiting stock
+                      </span>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-sm font-medium text-ink tabular-nums">{formatBDT(i.price * i.qty)}</p>

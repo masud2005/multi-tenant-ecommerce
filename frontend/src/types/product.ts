@@ -30,6 +30,8 @@ export interface Product {
   slug: string;
   title: string;
   brand: string;
+  /** Manual display order of the product's brand (lower first). */
+  brandOrder?: number;
   category: CategoryKey;
   subcategory: string;
   collections: string[];
@@ -52,6 +54,8 @@ export interface Product {
   isNew?: boolean;
   isBestseller?: boolean;
   preorder?: boolean;
+  /** Customer-facing pre-order note, e.g. "Ships in 2-3 weeks" */
+  preorderNote?: string;
   weightGrams: number;
   barcode: string;
 }
@@ -68,6 +72,10 @@ export interface CreateProductImagePayload {
 }
 
 export interface CreateProductVariantPayload {
+  /** Existing variant id (updates keep the same variant) */
+  id?: string;
+  /** Stock the editor started from: only the difference is applied */
+  stockBase?: number;
   sku?: string;
   color: string;
   colorHex?: string;
@@ -90,6 +98,7 @@ export interface CreateProductPayload {
   cost?: number;
   weightGrams?: number;
   preorder?: boolean;
+  preorderNote?: string;
   isNew?: boolean;
   isBestseller?: boolean;
   tags?: string[];
@@ -120,6 +129,7 @@ export interface ProductResponseData {
   cost: number | string;
   weightGrams: number;
   preorder: boolean;
+  preorderNote?: string | null;
   isNew: boolean;
   isBestseller: boolean;
   rating: number | string;

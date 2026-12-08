@@ -65,10 +65,18 @@ export class ReturnController {
     @CurrentUser() user?: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
     @Query('orderId') orderId?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
     const tenantId = tenantHeader || user?.tenantId;
     const userId = user?.id || user?.sub;
-    return this.returnService.getCustomerReturns(tenantId, userId, orderId);
+    return this.returnService.getCustomerReturns(
+      tenantId,
+      userId,
+      orderId,
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 
   @Get(':id')

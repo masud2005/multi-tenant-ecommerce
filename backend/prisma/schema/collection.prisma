@@ -33,6 +33,7 @@ model Collection {
 
   @@unique([tenantId, slug])
   @@index([tenantId, deletedAt])
+  @@index([tenantId, order])
   @@index([tenantId, isActive, deletedAt])
   @@map("collections")
 }

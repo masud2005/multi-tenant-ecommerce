@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
@@ -67,6 +68,9 @@ export class OrderController {
   async getCustomerOrders(
     @CurrentUser() user?: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('group') group?: string,
   ) {
     const userId = user?.id || user?.sub;
     if (!userId) {
@@ -75,7 +79,11 @@ export class OrderController {
       );
     }
     const tenantId = tenantHeader || user?.tenantId;
-    return this.orderService.getCustomerOrders(userId, tenantId);
+    return this.orderService.getCustomerOrders(userId, tenantId, {
+      page: page !== undefined ? Number(page) : undefined,
+      limit: limit !== undefined ? Number(limit) : undefined,
+      group,
+    });
   }
 
   @Post('track')

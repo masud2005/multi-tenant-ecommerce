@@ -185,7 +185,8 @@ export class StaffService {
     }
 
     const page = query.page && query.page > 0 ? query.page : 1;
-    const limit = query.limit && query.limit > 0 ? query.limit : 50;
+    const limit =
+      query.limit && query.limit > 0 ? Math.min(Number(query.limit), 100) : 50;
     const skip = (page - 1) * limit;
 
     const [
@@ -221,7 +222,7 @@ export class StaffService {
             },
           },
         },
-        orderBy: [{ isOwner: 'desc' }, { createdAt: 'asc' }],
+        orderBy: [{ isOwner: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
         skip,
         take: limit,
       }),
@@ -264,23 +265,27 @@ export class StaffService {
       };
     });
 
-    return ResponseHelper.success(
-      {
-        members: formattedMembers,
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-        counts: {
+    // data keeps its legacy object shape; standard pagination meta rides alongside
+    return {
+      ...ResponseHelper.success(
+        {
+          members: formattedMembers,
           total,
-          active: activeCount,
-          invited: invitedCount,
-          deactivated: deactivatedCount,
-          rolesCount,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+          counts: {
+            total,
+            active: activeCount,
+            invited: invitedCount,
+            deactivated: deactivatedCount,
+            rolesCount,
+          },
         },
-      },
-      'Staff members retrieved successfully',
-    );
+        'Staff members retrieved successfully',
+      ),
+      meta: ResponseHelper.buildPaginationMeta(total, page, limit),
+    };
   }
 
   // 2. Invite or directly add a new staff member to the tenant with an assigned role

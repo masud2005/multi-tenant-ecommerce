@@ -111,6 +111,24 @@ export function ProductDetailView({ slug }: { slug: string }) {
 
   const product = listProduct ?? (fetchedProduct?.slug === slug ? fetchedProduct : undefined);
 
+  // "You may also like": a few products from the same category, from the server
+  const productId = product?.id;
+  const productCategory = product?.category;
+  const [related, setRelated] = useState<Product[]>([]);
+  useEffect(() => {
+    if (!productId || !productCategory) return;
+    const controller = new AbortController();
+    productService
+      .listProducts({ category: productCategory, limit: 5 }, true, { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setRelated(res.items.filter((p) => p.id !== productId).slice(0, 4));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [productId, productCategory]);
+
   useEffect(() => {
     if (product?.title && typeof document !== 'undefined') {
       const brand = storeName || 'Store';
@@ -245,14 +263,6 @@ export function ProductDetailView({ slug }: { slug: string }) {
   const off = discountPercent(product);
   const galleryImages = product.images.filter((src) => Boolean(src?.trim()));
 
-  const related = products
-    .filter(
-      (p) =>
-        p.id !== product.id &&
-        p.status === 'published' &&
-        p.category === product.category
-    )
-    .slice(0, 4);
   const recent = recentlyViewed
     .filter((id) => id !== product.id)
     .map((id) => products.find((p) => p.id === id)!)
@@ -515,24 +525,31 @@ export function ProductDetailView({ slug }: { slug: string }) {
             </div>
 
             <div className="mt-4 min-h-[20px] text-sm" aria-live="polite">
-              {product.preorder ? (
-                <span className="text-info font-medium">
-                  Pre-order · ships from 10 October
-                </span>
-              ) : variant ? (
-                isOut ? (
+              {variant ? (
+                qtyAvailable > 0 ? (
+                  qtyAvailable <= 3 ? (
+                    <span className="font-medium text-warning">
+                      Only {qtyAvailable} left in {variant.size}
+                      {product.preorder ? ' — more can be pre-ordered' : ''}
+                    </span>
+                  ) : (
+                    <span className="text-success font-medium">
+                      In stock — ready to ship
+                    </span>
+                  )
+                ) : product.preorder ? (
+                  <span className="text-info font-medium">
+                    Pre-order · {product.preorderNote || 'ships when new stock arrives'}
+                  </span>
+                ) : (
                   <span className="text-danger font-medium">
                     Sold out in {variant.size}
                   </span>
-                ) : qtyAvailable <= 3 ? (
-                  <span className="font-medium text-warning">
-                    Only {qtyAvailable} left in {variant.size}
-                  </span>
-                ) : (
-                  <span className="text-success font-medium">
-                    In stock — ready to ship
-                  </span>
                 )
+              ) : product.preorder && product.preorderNote ? (
+                <span className="text-info font-medium">
+                  Pre-order available · {product.preorderNote}
+                </span>
               ) : null}
             </div>
 
@@ -582,7 +599,9 @@ export function ProductDetailView({ slug }: { slug: string }) {
                   className="flex-1 cursor-pointer"
                   onClick={add}
                 >
-                  {product.preorder ? 'Pre-order now' : 'Add to bag'}
+                  {product.preorder && variant && qtyAvailable === 0
+                    ? 'Pre-order now'
+                    : 'Add to bag'}
                 </Button>
               )}
               <Button

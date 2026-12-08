@@ -10,6 +10,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { parseJson } from '../../../../common/helpers/json.helper';
@@ -76,6 +77,25 @@ export class CreateProductImageDto {
 }
 
 export class CreateProductVariantDto {
+  @ApiProperty({
+    required: false,
+    description:
+      'Existing variant id (update). Without it the variant is matched by color + size.',
+  })
+  @IsString()
+  @IsOptional()
+  id?: string;
+
+  @ApiProperty({
+    required: false,
+    description:
+      'Stock value the editor started from. When given, only the difference (stock - stockBase) is applied, so sales made while the editor was open are not lost.',
+  })
+  @IsInt()
+  @IsOptional()
+  @Type(() => Number)
+  stockBase?: number;
+
   @ApiProperty({
     example: 'p01-olive-m',
     required: false,
@@ -262,6 +282,16 @@ export class CreateProductDto {
   @IsBoolean()
   @IsOptional()
   preorder?: boolean;
+
+  @ApiProperty({
+    required: false,
+    description:
+      'Customer-facing pre-order note, e.g. "Ships in 2-3 weeks" (empty clears it)',
+  })
+  @IsString()
+  @IsOptional()
+  @MaxLength(160)
+  preorderNote?: string;
 
   @ApiProperty({
     example: true,

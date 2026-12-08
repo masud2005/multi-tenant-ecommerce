@@ -13,6 +13,8 @@ export interface StoreFlags {
 }
 
 export interface StoreSettingsBag {
+  /** Store-wide pre-order switch (Admin → Settings → Orders & Stock) */
+  preordersEnabled?: boolean;
   vatRate?: number | string;
   vatIncluded?: boolean;
   authPage?: unknown;

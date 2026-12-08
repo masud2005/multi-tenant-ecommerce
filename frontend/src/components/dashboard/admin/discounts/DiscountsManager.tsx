@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -20,21 +20,42 @@ import { Modal } from '@/components/ui/Modal';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { DiscountModal } from './DiscountModal';
 import { DiscountRow } from './DiscountRow';
-import { discountService } from '@/services/discount-service';
-import type { DiscountResponseData, DiscountStatus } from '@/types/discount';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import {
+  discountService,
+  type DiscountStatusCounts,
+  type DiscountSummary,
+} from '@/services/discount-service';
+import type {
+  DiscountQueryParams,
+  DiscountResponseData,
+  DiscountStatus,
+  DiscountType,
+} from '@/types/discount';
+import type { PaginatedMeta } from '@/types/api';
 import { formatBDT } from '@/utils/format';
 import { cn } from '@/lib/utils';
 
 type FilterTab = 'all' | 'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'DISABLED';
 
+const PAGE_SIZE = 25;
+
 export function DiscountsManager() {
   const [discountsList, setDiscountsList] = useState<DiscountResponseData[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Search & Filter states
+  // Search & Filter states (applied on the server)
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [selectedType, setSelectedType] = useState<string>('all');
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(searchQuery.trim(), 350);
+
+  // Server page info, tab counts and store-wide metric figures
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
+  const [statusCounts, setStatusCounts] = useState<DiscountStatusCounts | null>(null);
+  const [summary, setSummary] = useState<DiscountSummary | null>(null);
 
   // Modals
   const [modalOpen, setModalOpen] = useState(false);
@@ -43,24 +64,48 @@ export function DiscountsManager() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  // Fetch discounts from backend
-  const fetchDiscounts = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await discountService.getDiscounts({
-        limit: 100,
-      });
+  // The query for the current view
+  const listQuery = useMemo<DiscountQueryParams>(
+    () => ({
+      search: search || undefined,
+      status: activeTab === 'all' ? undefined : activeTab,
+      type: selectedType === 'all' ? undefined : (selectedType as DiscountType),
+    }),
+    [search, activeTab, selectedType],
+  );
 
-      if (res?.data && Array.isArray(res.data)) {
-        setDiscountsList(res.data);
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+  }
+
+  // Fetch one page of discounts from the backend
+  const requestId = useRef(0);
+  const fetchDiscounts = useCallback(async () => {
+    const id = ++requestId.current;
+    setLoading(true);
+    try {
+      const res = await discountService.listDiscounts({ ...listQuery, page, limit: PAGE_SIZE });
+      if (id !== requestId.current) return; // a newer request is in flight
+      // Page beyond the end (e.g. after deleting the last items): step back
+      if (res.items.length === 0 && page > 1 && res.meta.totalPages < page) {
+        setPage(Math.max(1, res.meta.totalPages));
+        return;
       }
+      setDiscountsList(res.items);
+      setMeta(res.meta);
+      if (res.statusCounts) setStatusCounts(res.statusCounts);
+      if (res.summary) setSummary(res.summary);
     } catch (error) {
+      if (id !== requestId.current) return;
       console.error('Failed to load discounts:', error);
       toast.error('Failed to load discount campaigns');
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, []);
+  }, [listQuery, page]);
 
   useEffect(() => {
     fetchDiscounts();
@@ -88,13 +133,12 @@ export function DiscountsManager() {
 
   // Save Callback
   const handleDiscountSaved = (savedDiscount: DiscountResponseData, isNew: boolean) => {
-    if (isNew) {
-      setDiscountsList((prev) => [savedDiscount, ...prev.filter((d) => d.id !== savedDiscount.id)]);
-    } else {
+    if (!isNew) {
       setDiscountsList((prev) =>
         prev.map((d) => (d.id === savedDiscount.id ? savedDiscount : d))
       );
     }
+    // The server decides which page / tab the saved discount belongs to
     fetchDiscounts();
   };
 
@@ -124,8 +168,8 @@ export function DiscountsManager() {
     setIsDeleting(true);
     try {
       await discountService.deleteDiscount(id);
-      setDiscountsList((prev) => prev.filter((d) => d.id !== id));
       setDeletingDiscount(null);
+      fetchDiscounts();
       toast.success(`Discount "${code}" deleted successfully`);
     } catch (error: unknown) {
       console.error('Failed to delete discount:', error);
@@ -135,65 +179,25 @@ export function DiscountsManager() {
     }
   };
 
-  // Tab counts
-  const counts = useMemo(() => {
-    return {
-      all: discountsList.length,
-      active: discountsList.filter((d) => d.status === 'ACTIVE').length,
-      scheduled: discountsList.filter((d) => d.status === 'SCHEDULED').length,
-      expired: discountsList.filter((d) => d.status === 'EXPIRED').length,
-      disabled: discountsList.filter((d) => d.status === 'DISABLED').length,
-    };
-  }, [discountsList]);
+  // Tab counts (from the server: honour search / type, ignore the status tab)
+  const counts = {
+    all: statusCounts?.all ?? 0,
+    active: statusCounts?.ACTIVE ?? 0,
+    scheduled: statusCounts?.SCHEDULED ?? 0,
+    expired: statusCounts?.EXPIRED ?? 0,
+    disabled: statusCounts?.DISABLED ?? 0,
+  };
 
-  // Aggregate Metrics
-  const metrics = useMemo(() => {
-    const activeCount = discountsList.filter((d) => d.status === 'ACTIVE').length;
-    const totalRedemptions = discountsList.reduce((acc, d) => acc + (d.usedCount || 0), 0);
-    const scheduledCount = discountsList.filter((d) => d.status === 'SCHEDULED').length;
+  // Store-wide metric figures (from the server)
+  const metrics = {
+    activeCount: summary?.activeCount ?? 0,
+    totalRedemptions: summary?.totalRedemptions ?? 0,
+    scheduledCount: summary?.scheduledCount ?? 0,
+    estimatedSavings: summary?.totalSavings ?? 0,
+  };
 
-    // Approximate total savings granted based on redemptions
-    const estimatedSavings = discountsList.reduce((acc, d) => {
-      const redemptions = d.usedCount || 0;
-      if (d.type === 'FIXED_AMOUNT') return acc + redemptions * d.value;
-      if (d.type === 'PERCENTAGE') return acc + redemptions * (d.maxDiscountAmount || 250);
-      return acc + redemptions * 120; // free delivery approx ৳120
-    }, 0);
-
-    return {
-      activeCount,
-      totalRedemptions,
-      scheduledCount,
-      estimatedSavings,
-    };
-  }, [discountsList]);
-
-  // Filtered list
-  const filteredDiscounts = useMemo(() => {
-    let list = [...discountsList];
-
-    // Filter by Tab
-    if (activeTab !== 'all') {
-      list = list.filter((d) => d.status === activeTab);
-    }
-
-    // Filter by Type
-    if (selectedType !== 'all') {
-      list = list.filter((d) => d.type === selectedType);
-    }
-
-    // Filter by Search Query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(
-        (d) =>
-          d.code.toLowerCase().includes(q) ||
-          d.title.toLowerCase().includes(q)
-      );
-    }
-
-    return list;
-  }, [discountsList, activeTab, selectedType, searchQuery]);
+  // Search, status and type are filtered on the server: this is the current page
+  const filteredDiscounts = discountsList;
 
   return (
     <div className="w-full space-y-6">
@@ -426,6 +430,18 @@ export function DiscountsManager() {
               </tbody>
             </table>
           </div>
+
+          {meta && meta.totalPages > 1 && (
+            <Pagination
+              className="border-t border-line px-4 pt-3 pb-3"
+              currentPage={page}
+              totalPages={meta.totalPages}
+              totalItems={meta.total}
+              pageSize={meta.limit}
+              onPageChange={setPage}
+              itemLabel="discounts"
+            />
+          )}
         </div>
       )}
 

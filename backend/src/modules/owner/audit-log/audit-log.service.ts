@@ -109,6 +109,10 @@ export class AuditLogService {
       where.actor = { contains: query.actor, mode: 'insensitive' };
     }
 
+    if (query.action) {
+      where.action = { contains: query.action, mode: 'insensitive' };
+    }
+
     if (query.search?.trim()) {
       const s = query.search.trim();
       where.OR = [
@@ -119,44 +123,47 @@ export class AuditLogService {
     }
 
     const page = query.page && query.page > 0 ? query.page : 1;
-    const limit = query.limit && query.limit > 0 ? query.limit : 20;
+    const limit =
+      query.limit && query.limit > 0 ? Math.min(query.limit, 100) : 20;
     const skip = (page - 1) * limit;
 
     const [logs, total, categories, actors] = await Promise.all([
       this.prisma.auditLog.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip,
         take: limit,
       }),
       this.prisma.auditLog.count({ where }),
-      this.prisma.auditLog.findMany({
+      this.prisma.auditLog.groupBy({
+        by: ['category'],
         where: { tenantId: targetTenantId },
-        distinct: ['category'],
-        select: { category: true },
+        orderBy: { category: 'asc' },
       }),
-      this.prisma.auditLog.findMany({
+      this.prisma.auditLog.groupBy({
+        by: ['actor'],
         where: { tenantId: targetTenantId },
-        distinct: ['actor'],
-        select: { actor: true },
+        orderBy: { actor: 'asc' },
       }),
     ]);
 
-    return ResponseHelper.success(
-      {
-        logs,
-        pagination: {
-          total,
-          page,
-          limit,
-          totalPages: Math.ceil(total / limit),
+    const meta = ResponseHelper.buildPaginationMeta(total, page, limit);
+
+    // `data` keeps its { logs, pagination, filters } shape for existing callers;
+    // the standard pagination meta is also sent alongside it.
+    return {
+      ...ResponseHelper.success(
+        {
+          logs,
+          pagination: meta,
+          filters: {
+            categories: categories.map((c) => c.category),
+            actors: actors.map((a) => a.actor),
+          },
         },
-        filters: {
-          categories: categories.map((c) => c.category),
-          actors: actors.map((a) => a.actor),
-        },
-      },
-      'Audit logs retrieved successfully',
-    );
+        'Audit logs retrieved successfully',
+      ),
+      meta,
+    };
   }
 }

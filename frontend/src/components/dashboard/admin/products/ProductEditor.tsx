@@ -3,6 +3,7 @@
 
 import { asApiError } from '@/lib/api-error';
 import React, { useEffect, useMemo, useState, useRef } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -28,6 +29,7 @@ import { Textarea } from '@/components/ui/Textarea';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { Switch } from '@/components/ui/Switch';
 import { Badge } from '@/components/ui/Badge';
+import { ConfirmDeleteDialog } from '@/components/ui/ConfirmDeleteDialog';
 import { available } from '@/utils/pricing';
 import { formatBDT } from '@/utils/format';
 import type { Product, Variant, CategoryKey, CreateProductPayload } from '@/types';
@@ -108,6 +110,7 @@ export function ProductEditor({ id }: { id?: string }) {
   const [dbCollections, setDbCollections] = useState<CollectionResponseData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [p, setP] = useState<Product>(() => {
     if (existing) return existing;
     return {
@@ -116,6 +119,17 @@ export function ProductEditor({ id }: { id?: string }) {
       subcategory: paramSubcategory || blankProduct.subcategory,
     };
   });
+  // Stock of each saved variant as last loaded from the server. Saving sends
+  // it as stockBase, so only the owner's change is applied (sales made while
+  // the editor was open are kept).
+  const stockBaseRef = useRef<Record<string, number>>(
+    existing ? Object.fromEntries(existing.variants.map((v) => [v.id, v.stock])) : {},
+  );
+  const rememberStock = (product: Product) => {
+    stockBaseRef.current = Object.fromEntries(
+      product.variants.map((v) => [v.id, v.stock]),
+    );
+  };
   const [loadedProductId, setLoadedProductId] = useState<string | null>(null);
   const [productLoadErrorId, setProductLoadErrorId] = useState<string | null>(null);
 
@@ -165,6 +179,8 @@ export function ProductEditor({ id }: { id?: string }) {
           toast.error('Product could not be found');
           return;
         }
+        if (!isDuplicating) rememberStock(found);
+        else stockBaseRef.current = {};
         setP(isDuplicating
           ? {
               ...found,
@@ -349,6 +365,9 @@ export function ProductEditor({ id }: { id?: string }) {
       const variantsData =
         p.variants.length > 0
           ? p.variants.map((v) => ({
+              ...(v.id in stockBaseRef.current
+                ? { id: v.id, stockBase: stockBaseRef.current[v.id] }
+                : {}),
               sku: v.sku?.trim() || undefined,
               color: v.color.trim(),
               colorHex: p.colors.find((c) => c.name === v.color)?.hex,
@@ -383,6 +402,7 @@ export function ProductEditor({ id }: { id?: string }) {
         cost: Number(p.cost || 0),
         weightGrams: Number(p.weightGrams || 0),
         preorder: Boolean(p.preorder),
+        preorderNote: p.preorder ? p.preorderNote?.trim() || '' : undefined,
         isNew: Boolean(p.isNew),
         isBestseller: Boolean(p.isBestseller),
         tags: p.tags,
@@ -406,6 +426,7 @@ export function ProductEditor({ id }: { id?: string }) {
         const updatedProduct = mapBackendProductToFrontend(updatedData);
 
         saveProduct(updatedProduct);
+        rememberStock(updatedProduct);
         setP(updatedProduct);
         setDirty(false);
         toast.success(
@@ -423,6 +444,7 @@ export function ProductEditor({ id }: { id?: string }) {
         const newSavedProduct = mapBackendProductToFrontend(createdData);
 
         saveProduct(newSavedProduct);
+        rememberStock(newSavedProduct);
         setP(newSavedProduct);
         setDirty(false);
         toast.success(
@@ -445,14 +467,11 @@ export function ProductEditor({ id }: { id?: string }) {
     const targetId = id || existing?.id || p.id;
     if (!targetId) return;
 
-    if (!window.confirm(`Are you sure you want to delete "${p.title}"? This action cannot be undone.`)) {
-      return;
-    }
-
     setIsDeleting(true);
     try {
       await productService.deleteProduct(targetId);
-      toast.success('Product deleted successfully');
+      toast.success(`"${p.title}" has been permanently deleted`);
+      setConfirmDeleteOpen(false);
       router.push('/admin/products');
     } catch (err: unknown) {
       console.error('Failed to delete product:', err);
@@ -488,6 +507,20 @@ export function ProductEditor({ id }: { id?: string }) {
 
   return (
     <div className="w-full space-y-6 pb-24">
+      <ConfirmDeleteDialog
+        open={confirmDeleteOpen}
+        onClose={() => setConfirmDeleteOpen(false)}
+        onConfirm={handleDelete}
+        loading={isDeleting}
+        entityLabel="product"
+        entityName={p.title}
+        consequences={[
+          'All variants, images, inventory and reviews will be deleted.',
+          'It will be removed from collections, carts and wishlists.',
+          'Past orders keep their item details (title, SKU, price).',
+          'Tip: set the status to Archived instead if you only want to hide it.',
+        ]}
+      />
       <PageHeader
         back={{ href: '/admin/products', label: 'Products' }}
         title={existing ? p.title : 'Add product'}
@@ -516,7 +549,7 @@ export function ProductEditor({ id }: { id?: string }) {
                 variant="danger"
                 size="sm"
                 disabled={isDeleting || isSubmitting}
-                onClick={handleDelete}
+                onClick={() => setConfirmDeleteOpen(true)}
               >
                 {isDeleting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1003,6 +1036,24 @@ export function ProductEditor({ id }: { id?: string }) {
                 onChange={(v) => set({ preorder: v })}
                 label="Allow pre-orders when out of stock"
               />
+              {p.preorder && (
+                <div className="space-y-2 pl-6">
+                  <Input
+                    label="Pre-order note (optional)"
+                    value={p.preorderNote ?? ''}
+                    maxLength={160}
+                    onChange={(e) => set({ preorderNote: e.target.value })}
+                    placeholder="e.g. Ships in 2–3 weeks"
+                  />
+                  <p className="text-xs text-ink-muted">
+                    Shown to customers on the product page. Pre-orders work only while{' '}
+                    <Link href="/admin/settings" className="text-clay hover:underline">
+                      Settings → Orders &amp; Stock → Accept pre-orders
+                    </Link>{' '}
+                    is on.
+                  </p>
+                </div>
+              )}
             </div>
           </Panel>
 

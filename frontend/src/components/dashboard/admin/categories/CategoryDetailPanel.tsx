@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -31,9 +31,23 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/Badge';
 import { formatBDT } from '@/utils/format';
 import { ImageUploadField } from '@/components/ui/ImageUploadField';
+import { ConfirmDeleteDialog } from '@/components/ui/ConfirmDeleteDialog';
 import { cn } from '@/utils/cn';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import type { PaginatedMeta } from '@/types';
 import type { CategoryItemData } from '@/types/commerce';
 import type { Product } from '@/types/product';
+
+// Mirrors the backend slug generator (CategoryService.generateSlug)
+const PRODUCTS_PAGE_SIZE = 20;
+
+const toSlug = (text: string) =>
+  text
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)+/g, '');
 
 interface CategoryDetailPanelProps {
   category: CategoryItemData;
@@ -41,7 +55,6 @@ interface CategoryDetailPanelProps {
   onSelectSubcategory?: (sub: string | null) => void;
   onSelectCategory?: (key: string) => void;
   allCategories?: CategoryItemData[];
-  products?: Product[];
   productCount: number;
   getProductCount?: (categoryKey: string, subcategory?: string) => number;
   onRefresh?: () => void;
@@ -52,7 +65,6 @@ export function CategoryDetailPanel({
   activeSubcategory,
   onSelectSubcategory,
   allCategories = [],
-  products = [],
   productCount,
   getProductCount,
   onRefresh,
@@ -86,6 +98,7 @@ export function CategoryDetailPanel({
   const [editingSub, setEditingSub] = useState<string | null>(null);
   const [editingSubValue, setEditingSubValue] = useState('');
   const [deleteSubTarget, setDeleteSubTarget] = useState<string | null>(null);
+  const [isDeletingSub, setIsDeletingSub] = useState(false);
 
   // Subcategory detail view rename state
   const [subRenameValue, setSubRenameValue] = useState('');
@@ -117,36 +130,58 @@ export function CategoryDetailPanel({
     }
   }, [activeSubcategory]);
 
-  // Filtered products for current view
-  const categoryProducts = useMemo(() => {
-    const cKeyNorm = (category.key || '').toLowerCase();
-    const cNameNorm = (category.name || '').toLowerCase();
-    return products.filter((p) => {
-      const pCat = (p.category || '').toLowerCase();
-      return pCat === cKeyNorm || pCat === cNameNorm;
-    });
-  }, [products, category.key, category.name]);
+  // Product counts come from the backend (category list productCount)
+  const countFor = (sub?: string) =>
+    getProductCount ? getProductCount(category.key, sub) : 0;
 
-  const displayedProducts = useMemo(() => {
-    let list = categoryProducts;
-    if (activeSubcategory) {
-      const activeSubNorm = activeSubcategory.toLowerCase();
-      list = list.filter((p) => (p.subcategory || '').toLowerCase() === activeSubNorm);
-    } else if (activeFilterSub !== 'all') {
-      const filterSubNorm = activeFilterSub.toLowerCase();
-      list = list.filter((p) => (p.subcategory || '').toLowerCase() === filterSubNorm);
-    }
-    if (productSearch.trim()) {
-      const q = productSearch.toLowerCase();
-      list = list.filter(
-        (p) =>
-          p.title.toLowerCase().includes(q) ||
-          p.subcategory?.toLowerCase().includes(q) ||
-          p.brand?.toLowerCase().includes(q)
-      );
-    }
-    return list;
-  }, [categoryProducts, activeSubcategory, activeFilterSub, productSearch]);
+  // Products of this category / subcategory: one server page at a time
+  const debouncedSearch = useDebouncedValue(productSearch.trim(), 350);
+  const subFilter = activeSubcategory || (activeFilterSub !== 'all' ? activeFilterSub : undefined);
+  const productQueryKey = `${category.key}|${subFilter ?? ''}|${debouncedSearch}`;
+  const [productPage, setProductPage] = useState(1);
+  const [prevProductQueryKey, setPrevProductQueryKey] = useState(productQueryKey);
+  if (prevProductQueryKey !== productQueryKey) {
+    setPrevProductQueryKey(productQueryKey);
+    setProductPage(1);
+  }
+  const [displayedProducts, setDisplayedProducts] = useState<Product[]>([]);
+  const [productMeta, setProductMeta] = useState<PaginatedMeta | null>(null);
+  const productRequestId = useRef(0);
+
+  useEffect(() => {
+    const id = ++productRequestId.current;
+    productService
+      .listProducts({
+        category: category.key,
+        subcategory: subFilter,
+        search: debouncedSearch || undefined,
+        page: productPage,
+        limit: PRODUCTS_PAGE_SIZE,
+      })
+      .then((res) => {
+        if (id !== productRequestId.current) return;
+        setDisplayedProducts(res.items);
+        setProductMeta(res.meta);
+      })
+      .catch((err) => {
+        if (id !== productRequestId.current) return;
+        console.error('Failed to load category products:', err);
+        setDisplayedProducts([]);
+        setProductMeta(null);
+      });
+  }, [category.key, subFilter, debouncedSearch, productPage, productCount]);
+
+  const productPagination =
+    productMeta && productMeta.totalPages > 1 ? (
+      <Pagination
+        className="pt-4 pb-0"
+        currentPage={productPage}
+        totalPages={productMeta.totalPages}
+        totalItems={productMeta.total}
+        pageSize={productMeta.limit}
+        onPageChange={setProductPage}
+      />
+    ) : null;
 
   // Cancel editing category
   const handleCancelEdit = () => {
@@ -197,13 +232,13 @@ export function CategoryDetailPanel({
     }
   };
 
-  // Handle category deletion
+  // Handle category deletion (permanent)
   const handleDeleteCategory = async () => {
     setIsDeletingCategory(true);
     try {
-      deleteCategory(category.key);
       await categoryService.deleteCategory(category.key);
-      toast.success(`Category "${category.name}" has been deleted`);
+      deleteCategory(category.key);
+      toast.success(`Category "${category.name}" has been permanently deleted`);
       setConfirmDeleteCategory(false);
       onRefresh?.();
     } catch (error: unknown) {
@@ -259,7 +294,7 @@ export function CategoryDetailPanel({
     }
 
     try {
-      await categoryService.updateCategory(oldSub, {
+      await categoryService.updateCategory(toSlug(oldSub), {
         name: trimmed,
       });
       renameSubcategory(category.key, oldSub, trimmed);
@@ -275,28 +310,70 @@ export function CategoryDetailPanel({
     }
   };
 
-  // Handle delete subcategory
+  // Handle delete subcategory (permanent)
   const handleDeleteSubcategory = async (sub: string) => {
+    setIsDeletingSub(true);
     try {
+      // Subcategories are tracked by name; the API resolves them by slug
+      await categoryService.deleteCategory(toSlug(sub));
       removeSubcategory(category.key, sub);
-      await categoryService.deleteCategory(sub);
-      toast.success(`Subcategory "${sub}" removed`);
+      toast.success(`Subcategory "${sub}" has been permanently deleted`);
       setDeleteSubTarget(null);
       if (activeSubcategory === sub) {
         onSelectSubcategory?.(null);
       }
       onRefresh?.();
     } catch (error: unknown) {
-      console.error('Failed to remove subcategory:', error);
-      toast.error('Failed to remove subcategory');
+      console.error('Failed to delete subcategory:', error);
+      toast.error(asApiError(error).message || 'Failed to delete subcategory');
+    } finally {
+      setIsDeletingSub(false);
     }
   };
 
+  // Permanent delete confirmations (shared by both views)
+  const subCount = category.subcategories.length;
+  const deleteSubProductCount = deleteSubTarget
+    ? countFor(deleteSubTarget)
+    : 0;
+
+  const deleteDialogs = (
+    <>
+      <ConfirmDeleteDialog
+        open={confirmDeleteCategory}
+        onClose={() => setConfirmDeleteCategory(false)}
+        onConfirm={handleDeleteCategory}
+        loading={isDeletingCategory}
+        entityLabel="category"
+        entityName={category.name}
+        consequences={[
+          subCount > 0
+            ? `All ${subCount} subcategor${subCount === 1 ? 'y' : 'ies'} will be permanently deleted as well.`
+            : 'It will be removed from the catalog, navigation and filters.',
+          productCount > 0
+            ? `${productCount} product${productCount === 1 ? ' is' : 's are'} still assigned. Move or delete ${productCount === 1 ? 'it' : 'them'} first, otherwise deletion will be blocked.`
+            : 'No products are assigned to this category.',
+        ]}
+      />
+      <ConfirmDeleteDialog
+        open={Boolean(deleteSubTarget)}
+        onClose={() => setDeleteSubTarget(null)}
+        onConfirm={() => (deleteSubTarget ? handleDeleteSubcategory(deleteSubTarget) : undefined)}
+        loading={isDeletingSub}
+        entityLabel="subcategory"
+        entityName={deleteSubTarget ?? undefined}
+        consequences={[
+          deleteSubProductCount > 0
+            ? `${deleteSubProductCount} product${deleteSubProductCount === 1 ? '' : 's'} will stay in ${category.name} without a subcategory.`
+            : `Products in ${category.name} are not affected.`,
+        ]}
+      />
+    </>
+  );
+
   // Subcategory Detail View (when activeSubcategory is set)
   if (activeSubcategory) {
-    const subProductsCount = categoryProducts.filter(
-      (p) => p.subcategory === activeSubcategory
-    ).length;
+    const subProductsCount = countFor(activeSubcategory);
 
     return (
       <div className="space-y-6">
@@ -404,36 +481,15 @@ export function CategoryDetailPanel({
                   unassigned subcategory.
                 </p>
               </div>
-              {deleteSubTarget === activeSubcategory ? (
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setDeleteSubTarget(null)}
-                    className="cursor-pointer"
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={() => handleDeleteSubcategory(activeSubcategory)}
-                    className="cursor-pointer"
-                  >
-                    Confirm delete
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setDeleteSubTarget(activeSubcategory)}
-                  className="text-danger hover:bg-danger/10 hover:text-danger cursor-pointer"
-                >
-                  <Trash2 className="h-4 w-4 mr-1.5" />
-                  <span>Delete {activeSubcategory}</span>
-                </Button>
-              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setDeleteSubTarget(activeSubcategory)}
+                className="text-danger hover:bg-danger/10 hover:text-danger cursor-pointer"
+              >
+                <Trash2 className="h-4 w-4 mr-1.5" />
+                <span>Delete {activeSubcategory}</span>
+              </Button>
             </div>
           </div>
         </Panel>
@@ -441,7 +497,7 @@ export function CategoryDetailPanel({
         {/* Products in this Subcategory */}
         <Panel
           title={`Products in "${activeSubcategory}"`}
-          description={`${displayedProducts.length} items`}
+          description={`${productMeta?.total ?? subProductsCount} items`}
         >
           {displayedProducts.length > 0 ? (
             <div className="overflow-x-auto -mx-5">
@@ -515,6 +571,7 @@ export function CategoryDetailPanel({
                   ))}
                 </tbody>
               </table>
+              <div className="px-5">{productPagination}</div>
             </div>
           ) : (
             <div className="py-12 text-center">
@@ -542,6 +599,8 @@ export function CategoryDetailPanel({
             </div>
           )}
         </Panel>
+
+        {deleteDialogs}
       </div>
     );
   }
@@ -803,10 +862,7 @@ export function CategoryDetailPanel({
             <div className="divide-y divide-line rounded-md border border-line bg-surface">
               {category.subcategories.map((sub) => {
                 const isEditing = editingSub === sub;
-                const isDeleting = deleteSubTarget === sub;
-                const count = getProductCount
-                  ? getProductCount(category.key, sub)
-                  : categoryProducts.filter((p) => p.subcategory === sub).length;
+                const count = countFor(sub);
 
                 return (
                   <div
@@ -890,33 +946,15 @@ export function CategoryDetailPanel({
                           <Edit2 className="h-3.5 w-3.5" />
                         </button>
 
-                        {isDeleting ? (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSubcategory(sub)}
-                              className="rounded bg-danger/10 px-2 py-1 text-xs font-semibold text-danger hover:bg-danger/20 cursor-pointer"
-                            >
-                              Confirm
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteSubTarget(null)}
-                              className="rounded p-1 text-ink-muted hover:bg-subtle cursor-pointer"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setDeleteSubTarget(sub)}
-                            className="rounded p-1.5 text-ink-muted hover:bg-danger/10 hover:text-danger cursor-pointer transition-colors"
-                            title={`Delete ${sub}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setDeleteSubTarget(sub)}
+                          className="rounded p-1.5 text-ink-muted hover:bg-danger/10 hover:text-danger cursor-pointer transition-colors"
+                          title={`Delete ${sub}`}
+                          aria-label={`Delete ${sub}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     )}
                   </div>
@@ -941,7 +979,7 @@ export function CategoryDetailPanel({
       {/* Products under this Category Panel */}
       <Panel
         title={`Products in ${category.name}`}
-        description={`${categoryProducts.length} total products`}
+        description={`${productCount} total products`}
         actions={
           <Button
             variant="secondary"
@@ -969,12 +1007,10 @@ export function CategoryDetailPanel({
                     : 'bg-subtle text-ink-muted hover:text-ink'
                 )}
               >
-                All ({categoryProducts.length})
+                All ({productCount})
               </button>
               {category.subcategories.map((sub) => {
-                const subCount = categoryProducts.filter(
-                  (p) => p.subcategory === sub
-                ).length;
+                const subCount = countFor(sub);
                 return (
                   <button
                     key={sub}
@@ -1091,6 +1127,7 @@ export function CategoryDetailPanel({
                   ))}
                 </tbody>
               </table>
+              <div className="px-5">{productPagination}</div>
             </div>
           ) : (
             <div className="py-8 text-center">
@@ -1115,44 +1152,23 @@ export function CategoryDetailPanel({
               <span>Danger Zone</span>
             </div>
             <p className="mt-1 text-xs text-ink-muted">
-              Deleting this category will remove it from the store catalog, navigation,
-              and filters.
+              Permanently deletes this category and all of its subcategories from the
+              store catalog, navigation, and filters. This cannot be undone.
             </p>
           </div>
-          {confirmDeleteCategory ? (
-            <div className="flex items-center gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setConfirmDeleteCategory(false)}
-                disabled={isDeletingCategory}
-                className="cursor-pointer"
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                size="sm"
-                loading={isDeletingCategory}
-                onClick={handleDeleteCategory}
-                className="cursor-pointer"
-              >
-                Yes, delete category
-              </Button>
-            </div>
-          ) : (
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => setConfirmDeleteCategory(true)}
-              className="cursor-pointer self-start sm:self-center"
-            >
-              <Trash2 className="h-4 w-4 mr-1.5" />
-              <span>Delete this category</span>
-            </Button>
-          )}
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => setConfirmDeleteCategory(true)}
+            className="cursor-pointer self-start sm:self-center"
+          >
+            <Trash2 className="h-4 w-4 mr-1.5" />
+            <span>Delete this category</span>
+          </Button>
         </div>
       </div>
+
+      {deleteDialogs}
     </div>
   );
 }

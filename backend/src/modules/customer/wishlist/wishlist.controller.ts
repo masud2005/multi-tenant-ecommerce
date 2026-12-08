@@ -57,6 +57,25 @@ export class WishlistController {
     return this.wishlistService.getWishlist(userId, { ...query, tenantId });
   }
 
+  @Get('ids')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'All product ids in the current user wishlist' })
+  async getWishlistIds(
+    @Query() query: QueryWishlistDto,
+    @CurrentUser() user?: AuthUser,
+  ) {
+    const userId = user?.id || user?.sub;
+    if (!userId) {
+      throw new UnauthorizedException(
+        'Authentication required to view wishlist',
+      );
+    }
+    return this.wishlistService.getWishlistIds(
+      userId,
+      user?.tenantId || query?.tenantId,
+    );
+  }
+
   @Post('toggle')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({

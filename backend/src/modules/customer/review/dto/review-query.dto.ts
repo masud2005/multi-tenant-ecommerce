@@ -1,6 +1,19 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  Max,
+  Min,
+} from 'class-validator';
+import {
+  ToBoolean,
+  ToStringList,
+} from '../../../../common/transformers/query.transformers';
 
 export class ReviewQueryDto {
   @ApiPropertyOptional({
@@ -41,16 +54,31 @@ export class ReviewQueryDto {
     description: 'Filter reviews that contain photos only',
     example: true,
   })
-  @Transform(({ value }: { value: unknown }) => {
-    if (value === 'true' || value === true || value === 1 || value === '1')
-      return true;
-    if (value === 'false' || value === false || value === 0 || value === '0')
-      return false;
-    return undefined;
-  })
+  @ToBoolean() // reads the raw value: implicit conversion would turn "false" into true
   @IsBoolean()
   @IsOptional()
   withPhotosOnly?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Several star ratings at once, comma separated (e.g. 4,5)',
+    example: '4,5',
+    type: String,
+  })
+  @ToStringList()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsIn(['1', '2', '3', '4', '5'], { each: true })
+  @IsOptional()
+  ratings?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Only reviews with a written description (15+ characters)',
+    example: true,
+  })
+  @ToBoolean()
+  @IsBoolean()
+  @IsOptional()
+  withDescription?: boolean;
 
   @ApiPropertyOptional({
     description: 'Sort criteria for reviews',

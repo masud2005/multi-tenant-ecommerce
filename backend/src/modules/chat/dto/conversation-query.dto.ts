@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { ToTrimmed } from '../../../common/transformers/query.transformers';
 
 export class ConversationQueryDto {
   @IsOptional()
@@ -7,6 +8,7 @@ export class ConversationQueryDto {
   status?: string;
 
   @IsOptional()
+  @ToTrimmed()
   @IsString()
   search?: string;
 
@@ -20,5 +22,6 @@ export class ConversationQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100)
   limit?: number = 20;
 }

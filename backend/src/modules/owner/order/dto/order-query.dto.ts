@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import {
   OrderStatus,
   PaymentStatus,
@@ -22,7 +22,7 @@ export class OrderQueryDto {
   @ApiPropertyOptional({
     example: 'unfulfilled',
     description:
-      'Tab filter: all, unfulfilled, unpaid, packed, shipped, returns, closed',
+      'Tab filter: all, unfulfilled, unpaid, packed, shipped, returns, closed, preorder (awaiting stock)',
   })
   @IsString()
   @IsOptional()
@@ -122,10 +122,11 @@ export class OrderQueryDto {
 
   @ApiPropertyOptional({
     default: 50,
-    description: 'Number of orders per page',
+    description: 'Number of orders per page (max 100)',
   })
   @IsInt()
   @Min(1)
+  @Max(100)
   @IsOptional()
   @Type(() => Number)
   limit?: number = 50;
@@ -137,6 +138,7 @@ export class OrderQueryDto {
   })
   @IsString()
   @IsOptional()
+  @IsIn(['createdAt', 'total', 'number'])
   sortBy?: 'createdAt' | 'total' | 'number' = 'createdAt';
 
   @ApiPropertyOptional({
@@ -146,5 +148,6 @@ export class OrderQueryDto {
   })
   @IsString()
   @IsOptional()
+  @IsIn(['asc', 'desc'])
   sortOrder?: 'asc' | 'desc' = 'desc';
 }

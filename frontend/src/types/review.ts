@@ -93,7 +93,11 @@ export interface ProductReviewsQuery {
   page?: number;
   limit?: number;
   rating?: number;
+  /** Several star ratings at once */
+  ratings?: number[];
   withPhotosOnly?: boolean;
+  /** Only reviews with a written description (15+ characters) */
+  withDescription?: boolean;
   sortBy?: 'createdAt' | 'rating' | 'helpful';
   sortOrder?: 'desc' | 'asc';
 }

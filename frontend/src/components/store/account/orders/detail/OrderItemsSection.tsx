@@ -31,6 +31,12 @@ export function OrderItemsSection({ items, orderStatus }: OrderItemsSectionProps
               <p className="text-xs text-ink-muted">
                 {item.color} · {item.size} · Qty {item.qty}
               </p>
+              {(item.backorderedQty ?? 0) > 0 &&
+                !['cancelled', 'failed', 'refunded'].includes(orderStatus) && (
+                  <span className="mt-1 inline-flex rounded bg-info/10 px-1.5 py-0.5 text-[11px] font-medium text-info">
+                    Pre-order · ships when stock arrives
+                  </span>
+                )}
               {orderStatus === 'delivered' && (
                 <div className="mt-2">
                   <Button

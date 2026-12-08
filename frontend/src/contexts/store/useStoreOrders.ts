@@ -19,6 +19,8 @@ import { now, returnEventLabel } from './utils';
 import type { PlaceOrderInput, User } from './types';
 import { orderService, CreateOrderPayload, type BackendOrder } from '@/services/order-service';
 
+const RECENT_ORDERS = 20;
+
 // Helper to transform backend order response to frontend Order interface
 function mapBackendOrderToFrontend(item: BackendOrder): Order {
   const toIsoDate = (value?: string) => {
@@ -36,6 +38,7 @@ function mapBackendOrderToFrontend(item: BackendOrder): Order {
     phone: item.phone || '',
     createdAt: toIsoDate(item.createdAt),
     items: (item.items || []).map((i) => ({
+      id: i.id || undefined,
       productId: i.productId || '',
       variantId: i.variantId || '',
       title: i.title || '',
@@ -102,6 +105,8 @@ export function useStoreOrders(
 ) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isOrdersLoading, setIsOrdersLoading] = useState(false);
+  /** Total number of the customer's orders (the context only keeps the newest page) */
+  const [ordersTotal, setOrdersTotal] = useState(0);
   const [returns, setReturns] = useState<ReturnRequest[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
 
@@ -113,16 +118,15 @@ export function useStoreOrders(
     }
     try {
       setIsOrdersLoading(true);
-      const res = await orderService.getCustomerOrders();
-      if (res?.data && Array.isArray(res.data)) {
-        const mapped = res.data.map(mapBackendOrderToFrontend);
-        setOrders(mapped);
-      } else {
-        setOrders([]);
-      }
+      // Only the newest orders are kept here (overview, support, quick lookups).
+      // The orders page paginates on the server; detail pages fetch by number.
+      const res = await orderService.getCustomerOrdersPage({ page: 1, limit: RECENT_ORDERS });
+      setOrders(res.items);
+      setOrdersTotal(res.meta.total);
     } catch (err) {
       console.warn('Could not load customer orders from backend:', err);
       setOrders([]);
+      setOrdersTotal(0);
     } finally {
       setIsOrdersLoading(false);
     }
@@ -377,6 +381,7 @@ export function useStoreOrders(
 
   return {
     orders,
+    ordersTotal,
     isOrdersLoading,
     loadOrdersFromBackend,
     returns,

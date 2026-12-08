@@ -77,7 +77,9 @@ export default function AdminDashboardPage() {
       .getOwnerReviews({ page: 1, limit: 1 })
       .then((res) => {
         if (!cancelled) {
-          setPendingReplyCount(res?.data?.stats?.pendingReplyCount || 0);
+          setPendingReplyCount(
+            res && res.success === false ? null : res?.data?.stats?.pendingReplyCount || 0,
+          );
         }
       })
       .catch((err) => {

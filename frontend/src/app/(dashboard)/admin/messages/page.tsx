@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { toast } from 'sonner';
 import {
   MessageSquare,
@@ -40,7 +40,9 @@ import {
   CHAT_MAX_ATTACHMENTS,
   validateChatAttachment,
   isChatImageUrl,
+  type OwnerConversationsMeta,
 } from '@/services/chat-service';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { ChatMessageAttachments } from '@/components/store/chat/ChatMessageAttachments';
 import { ChatMessageText } from '@/components/store/chat/ChatMessageText';
 import { usePendingCloudUploads } from '@/hooks/usePendingCloudUploads';
@@ -49,6 +51,8 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/button';
 import { formatDateTime, timeAgo } from '@/utils/format';
 import { cn } from '@/lib/utils';
+
+const CONVERSATIONS_PAGE_SIZE = 25;
 
 const quickReplies = [
   'Hello! How can I assist you today?',
@@ -75,6 +79,11 @@ export default function AdminMessagesPage() {
   const [isCustomerOnline, setIsCustomerOnline] = useState(false);
   const [isCustomerTyping, setIsCustomerTyping] = useState(false);
   const [onlineConvIds, setOnlineConvIds] = useState<Set<string>>(new Set());
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [statusCounts, setStatusCounts] = useState<Record<string, number> | null>(null);
+  const [listTotal, setListTotal] = useState<number | null>(null);
+  const debouncedSearch = useDebouncedValue(search.trim(), 350);
 
   const pendingUploads = usePendingCloudUploads({
     max: CHAT_MAX_ATTACHMENTS,
@@ -96,7 +105,15 @@ export default function AdminMessagesPage() {
   selectedConvIdRef.current = selectedConvId;
   const prevConvIdRef = useRef<string | null>(null);
 
-  const selectedConversation = conversations.find((c) => c.id === selectedConvId) || null;
+  // Keep showing the open conversation even when it is not in the loaded list
+  // page (e.g. filtered out by search or by a status change)
+  const listedSelection = conversations.find((c) => c.id === selectedConvId) || null;
+  const [lastSelection, setLastSelection] = useState<Conversation | null>(null);
+  if (listedSelection && listedSelection !== lastSelection) {
+    setLastSelection(listedSelection);
+  }
+  const selectedConversation =
+    listedSelection || (lastSelection && lastSelection.id === selectedConvId ? lastSelection : null);
 
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current;
@@ -112,34 +129,104 @@ export default function AdminMessagesPage() {
     el.scrollTop = el.scrollHeight;
   }, [messages, isCustomerTyping]);
 
-  // 1. Fetch Conversations List
+  // 1. Fetch Conversations List (search, status filter and paging run on the server;
+  // further pages are appended with "Load more")
+  const listQuery = useMemo(
+    () => ({
+      status: statusFilter === 'all' ? undefined : statusFilter,
+      search: debouncedSearch || undefined,
+    }),
+    [statusFilter, debouncedSearch]
+  );
+
+  // Which query the loaded list belongs to, and how many pages of it are loaded
+  const loadedQueryRef = useRef<typeof listQuery | null>(null);
+  const loadedPageRef = useRef(0);
+  const listRequestId = useRef(0);
+  const applyListMeta = (meta: OwnerConversationsMeta) => {
+    setTotalUnread(meta?.totalUnread || 0);
+    if (meta?.statusCounts) setStatusCounts(meta.statusCounts);
+    setListTotal(typeof meta?.total === 'number' ? meta.total : null);
+  };
+
+  // Loads (or refreshes) the first page; conversations already loaded from
+  // later pages are kept below it so "Load more" progress is not lost
   const fetchConversations = useCallback(
     async (selectFirst = false) => {
+      const id = ++listRequestId.current;
       try {
         setIsLoadingList(true);
         const res = await chatService.getOwnerConversations({
-          status: statusFilter === 'all' ? undefined : statusFilter,
-          search: search.trim() || undefined,
+          ...listQuery,
+          limit: CONVERSATIONS_PAGE_SIZE,
         });
+        if (id !== listRequestId.current) return; // a newer request is in flight
 
         const items = res.items || [];
-        setConversations(items);
-        setTotalUnread(res.meta?.totalUnread || 0);
+        const pageHasNext = Boolean(res.meta?.hasNextPage);
+        const sameQuery = loadedQueryRef.current === listQuery && loadedPageRef.current > 1;
+        if (sameQuery) {
+          // Refresh of the first page while later pages are loaded: keep them
+          const firstIds = new Set(items.map((c) => c.id));
+          setConversations((prev) => [...items, ...prev.filter((c) => !firstIds.has(c.id))]);
+          setHasMore((prevHasMore) => prevHasMore && pageHasNext);
+        } else {
+          loadedQueryRef.current = listQuery;
+          loadedPageRef.current = 1;
+          setConversations(items);
+          setHasMore(pageHasNext);
+        }
+        applyListMeta(res.meta);
 
-        if (selectFirst && items.length > 0 && !selectedConvId) {
+        if (selectFirst && items.length > 0 && !selectedConvIdRef.current) {
           setSelectedConvId(items[0].id);
         }
       } catch (err) {
+        if (id !== listRequestId.current) return;
         console.error('Failed to fetch conversations:', err);
       } finally {
-        setIsLoadingList(false);
+        if (id === listRequestId.current) setIsLoadingList(false);
       }
     },
-    [statusFilter, search, selectedConvId]
+    [listQuery]
   );
+
+  const loadMoreConversations = async () => {
+    if (isLoadingMore || isLoadingList || !hasMore) return;
+    if (loadedQueryRef.current !== listQuery) return;
+    const id = ++listRequestId.current;
+    const nextPage = loadedPageRef.current + 1;
+    setIsLoadingMore(true);
+    try {
+      const res = await chatService.getOwnerConversations({
+        ...listQuery,
+        page: nextPage,
+        limit: CONVERSATIONS_PAGE_SIZE,
+      });
+      if (id !== listRequestId.current) return;
+      const items = res.items || [];
+      setConversations((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        return [...prev, ...items.filter((c) => !seen.has(c.id))];
+      });
+      loadedPageRef.current = nextPage;
+      setHasMore(Boolean(res.meta?.hasNextPage) && items.length > 0);
+      applyListMeta(res.meta);
+    } catch (err) {
+      console.error('Failed to load more conversations:', err);
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     fetchConversations(true);
+  }, [fetchConversations]);
+
+  // Socket handlers call the latest fetcher without reconnecting on every filter change
+  const fetchConversationsRef = useRef(fetchConversations);
+  useEffect(() => {
+    fetchConversationsRef.current = fetchConversations;
   }, [fetchConversations]);
 
   // 2. Fetch Messages for Selected Conversation
@@ -221,7 +308,8 @@ export default function AdminMessagesPage() {
       setConversations((prev) => {
         const exists = prev.some((c) => c.id === newMsg.conversationId);
         if (!exists) {
-          fetchConversations();
+          // Not in the loaded pages (new or further down): refresh the first page
+          void fetchConversationsRef.current();
           return prev;
         }
         return prev.map((c) => {
@@ -274,7 +362,7 @@ export default function AdminMessagesPage() {
       }
       socket.disconnect();
     };
-  }, [fetchConversations]);
+  }, []);
 
   // Switch conversation room when selected
   useEffect(() => {
@@ -449,7 +537,12 @@ export default function AdminMessagesPage() {
       setConversations((prev) =>
         prev.map((c) => (c.id === selectedConversation.id ? { ...c, status: newStatus } : c))
       );
+      setLastSelection((prev) =>
+        prev && prev.id === selectedConversation.id ? { ...prev, status: newStatus } : prev
+      );
       toast.success(`Conversation marked as ${newStatus}`);
+      // Refresh tab counts from the server
+      void fetchConversations();
     } catch (err) {
       toast.error('Failed to update status');
     }
@@ -482,7 +575,7 @@ export default function AdminMessagesPage() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search customers or text..."
+                placeholder="Search name, email or phone..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-line bg-canvas focus:outline-none focus:ring-1 focus:ring-clay"
               />
             </div>
@@ -500,6 +593,9 @@ export default function AdminMessagesPage() {
                   }`}
                 >
                   {st}
+                  {statusCounts && typeof statusCounts[st] === 'number' && (
+                    <span className="ml-1 tabular-nums opacity-75">{statusCounts[st]}</span>
+                  )}
                 </button>
               ))}
               {totalUnread > 0 && (
@@ -588,6 +684,24 @@ export default function AdminMessagesPage() {
                   </div>
                 );
               })
+            )}
+            {hasMore && conversations.length > 0 && (
+              <div className="flex flex-col items-center gap-1 p-3">
+                <button
+                  type="button"
+                  onClick={() => void loadMoreConversations()}
+                  disabled={isLoadingMore || isLoadingList}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Load more
+                </button>
+                {listTotal !== null && (
+                  <span className="text-[11px] text-ink-muted tabular-nums">
+                    Showing {conversations.length} of {listTotal}
+                  </span>
+                )}
+              </div>
             )}
           </div>
         </div>

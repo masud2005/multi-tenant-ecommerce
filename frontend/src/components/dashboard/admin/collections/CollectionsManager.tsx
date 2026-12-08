@@ -11,17 +11,18 @@ import {
   Sparkles,
   Hand,
   Star,
-  AlertTriangle,
   Loader2,
 } from 'lucide-react';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { Button } from '@/components/ui/button';
-import { Modal } from '@/components/ui/Modal';
+import { ConfirmDeleteDialog } from '@/components/ui/ConfirmDeleteDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { CollectionCard } from './CollectionCard';
+import { SortableList, SortableItem } from '@/components/dashboard/shared/SortableList';
+import { useReorderSaver } from '@/hooks/useReorderSaver';
+import { applySubsetOrder } from '@/lib/reorder';
 import { CreateCollectionModal } from './CreateCollectionModal';
 import { collectionService } from '@/services/collection-service';
-import { productService } from '@/services/product-service';
 import type { CollectionItem } from '@/types/collection';
 import type { Product } from '@/types/product';
 import { cn } from '@/lib/utils';
@@ -38,6 +39,9 @@ type SortOption = 'default' | 'name-asc' | 'products-desc';
  * Helper to compute real-time product count for any collection (manual or automated)
  */
 function getCollectionProductCount(col: CollectionItem, products: Product[]): number {
+  // Database collections carry a live count from the backend
+  if (col.productCount !== undefined) return col.productCount;
+
   if (col.type === 'manual') {
     if (col.productSlugs && col.productSlugs.length > 0) {
       return col.productSlugs.length;
@@ -72,19 +76,16 @@ export function CollectionsManager({
 }: CollectionsManagerProps) {
   const [collectionsList, setCollectionsList] =
     useState<CollectionItem[]>(initialCollections);
-  const [liveProducts, setLiveProducts] = useState<Product[]>(products);
   const [loading, setLoading] = useState(true);
 
-  const effectiveProducts = liveProducts.length > 0 ? liveProducts : products;
+  // Only used as a fallback for collections that did not come from the database
+  const effectiveProducts = products;
 
   // Fetch collections and products from backend database
   const fetchCollections = useCallback(async () => {
     try {
       setLoading(true);
-      const [colRes, prodRes] = await Promise.allSettled([
-        collectionService.getCollections(),
-        productService.getProducts(),
-      ]);
+      const [colRes] = await Promise.allSettled([collectionService.getCollections()]);
 
       if (
         colRes.status === 'fulfilled' &&
@@ -107,13 +108,11 @@ export function CollectionsManager({
           isActive: c.isActive ?? true,
           seoTitle: c.seoTitle || undefined,
           seoDescription: c.seoDescription || undefined,
+          productCount: c.productCount,
         }));
         setCollectionsList(backendCols);
       }
 
-      if (prodRes.status === 'fulfilled' && Array.isArray(prodRes.value)) {
-        setLiveProducts(prodRes.value);
-      }
     } catch (error) {
       console.error('Failed to fetch collections from DB:', error);
     } finally {
@@ -135,6 +134,18 @@ export function CollectionsManager({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [sortBy, setSortBy] = useState<SortOption>('default');
+
+  // Drag & drop ordering (only while the manual order is shown)
+  const canReorder = sortBy === 'default';
+  const { saveOrder, isSaving: isSavingOrder } = useReorderSaver({
+    save: collectionService.reorderCollections,
+    onError: fetchCollections,
+    label: 'Collection',
+  });
+  const handleReorder = (orderedSlugs: string[]) => {
+    setCollectionsList((prev) => applySubsetOrder(prev, orderedSlugs, (c) => c.slug));
+    saveOrder(orderedSlugs);
+  };
 
   // Open Create Modal
   const handleOpenCreate = () => {
@@ -351,7 +362,7 @@ export function CollectionsManager({
             onChange={(e) => setSortBy(e.target.value as SortOption)}
             className="h-8.5 rounded-lg border border-line bg-canvas/60 px-2.5 text-xs text-ink focus:border-clay focus:outline-none cursor-pointer"
           >
-            <option value="default">Sort: Default</option>
+            <option value="default">Sort: Manual order</option>
             <option value="name-asc">Sort: Name (A-Z)</option>
             <option value="products-desc">Sort: Most products</option>
           </select>
@@ -401,20 +412,38 @@ export function CollectionsManager({
           />
         </div>
       ) : (
-        <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredCollections.map((col) => {
-            const productCount = getCollectionProductCount(col, effectiveProducts);
-            return (
-              <CollectionCard
-                key={col.slug}
-                collection={col}
-                productCount={productCount}
-                onEdit={handleOpenEdit}
-                onDelete={setDeletingCollection}
-              />
-            );
-          })}
-        </ul>
+        <div className="space-y-3">
+          <p className="text-xs text-ink-muted">
+            {canReorder
+              ? `Drag a card by its handle to set the order collections appear in on your storefront.${isSavingOrder ? ' Saving…' : ''}`
+              : 'Switch the sort to "Manual order" to rearrange collections by drag & drop.'}
+          </p>
+          <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            <SortableList
+              ids={filteredCollections.map((c) => c.slug)}
+              onReorder={handleReorder}
+              disabled={!canReorder}
+              layout="grid"
+            >
+              {filteredCollections.map((col) => {
+                const productCount = getCollectionProductCount(col, effectiveProducts);
+                return (
+                  <SortableItem key={col.slug} id={col.slug} label={col.name}>
+                    {({ handle }) => (
+                      <CollectionCard
+                        collection={col}
+                        productCount={productCount}
+                        onEdit={handleOpenEdit}
+                        onDelete={setDeletingCollection}
+                        dragHandle={handle}
+                      />
+                    )}
+                  </SortableItem>
+                );
+              })}
+            </SortableList>
+          </ul>
+        </div>
       )}
 
       {/* Create / Edit Collection Modal */}
@@ -424,54 +453,20 @@ export function CollectionsManager({
           setModalOpen(false);
           setEditingCollection(null);
         }}
-        products={effectiveProducts}
         initialCollection={editingCollection}
         onSaveCollection={handleSaveCollection}
       />
 
-      {/* Delete Confirmation Modal */}
-      <Modal
+      {/* Permanent Delete Confirmation */}
+      <ConfirmDeleteDialog
         open={Boolean(deletingCollection)}
         onClose={() => setDeletingCollection(null)}
-        size="sm"
-        title="Delete collection?"
-        footer={
-          <>
-            <Button
-              variant="ghost"
-              onClick={() => setDeletingCollection(null)}
-              type="button"
-              disabled={isDeleting}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              onClick={handleConfirmDelete}
-              type="button"
-              loading={isDeleting}
-            >
-              Delete collection
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3 pt-1">
-          <div className="flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-ink">
-            <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
-            <p>
-              Are you sure you want to delete{' '}
-              <strong className="font-semibold text-ink">
-                &ldquo;{deletingCollection?.name}&rdquo;
-              </strong>
-              ? This action will remove the collection from your storefront navigation and marketing.
-            </p>
-          </div>
-          <p className="text-xs text-ink-muted">
-            Products inside this collection will not be deleted.
-          </p>
-        </div>
-      </Modal>
+        onConfirm={handleConfirmDelete}
+        loading={isDeleting}
+        entityLabel="collection"
+        entityName={deletingCollection?.name}
+        consequences={['Products inside this collection are kept; only the collection is removed.', 'It will disappear from storefront navigation and marketing.']}
+      />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import type {
   ProductStatus,
   CreateProductPayload,
   ProductResponseData,
+  PaginatedMeta,
 } from '@/types';
 
 interface BackendProductImage {
@@ -33,7 +34,7 @@ interface BackendProduct {
   specs?: Record<string, string | number | boolean | null> | null;
   collections?: Array<{ collection?: { slug?: string }; collectionId?: string }>;
   status?: string;
-  brand?: { name?: string } | null;
+  brand?: { name?: string; order?: number } | null;
   category?: { slug?: string } | null;
   categoryId?: string;
   subcategory?: { name?: string; slug?: string } | null;
@@ -50,6 +51,7 @@ interface BackendProduct {
   isNew?: boolean;
   isBestseller?: boolean;
   preorder?: boolean;
+  preorderNote?: string | null;
   weightGrams?: number | string;
   barcode?: string | null;
 }
@@ -117,6 +119,7 @@ export function mapBackendProductToFrontend(item: BackendProduct): Product {
     slug: item.slug || '',
     title: item.title || '',
     brand: item.brand?.name || '',
+    brandOrder: typeof item.brand?.order === 'number' ? item.brand.order : undefined,
     category: item.category?.slug || item.categoryId || '',
     subcategory: item.subcategory?.name || item.subcategory?.slug || '',
     collections,
@@ -139,9 +142,90 @@ export function mapBackendProductToFrontend(item: BackendProduct): Product {
     isNew: Boolean(item.isNew),
     isBestseller: Boolean(item.isBestseller),
     preorder: Boolean(item.preorder),
+    preorderNote: item.preorderNote || undefined,
     weightGrams: Number(item.weightGrams || 0),
     barcode: item.barcode || '',
   };
+}
+
+/** Server-side list query (see backend QueryProductDto). */
+export interface ProductListQuery {
+  category?: string;
+  subcategory?: string;
+  brand?: string;
+  collection?: string;
+  status?: ProductStatus | 'all';
+  search?: string;
+  /** Product ids or slugs (max 100). */
+  ids?: string[];
+  categories?: string[];
+  brands?: string[];
+  sizes?: string[];
+  colors?: string[];
+  isBestseller?: boolean;
+  isNew?: boolean;
+  inStock?: boolean;
+  onSale?: boolean;
+  stock?: 'low' | 'out';
+  minRating?: number;
+  minPrice?: number;
+  maxPrice?: number;
+  page?: number;
+  limit?: number;
+  sort?: 'featured' | 'relevance' | 'newest' | 'price_asc' | 'price_desc' | 'popular' | 'rating';
+  sortBy?: 'order' | 'createdAt' | 'price' | 'title' | 'sold' | 'rating';
+  sortOrder?: 'asc' | 'desc';
+  /** Admin: preview an automated collection rule before saving it */
+  ruleField?: 'Tag' | 'Title' | 'Price';
+  ruleOp?: string;
+  ruleValue?: string;
+}
+
+export type ProductStatusCounts = Record<'all' | 'PUBLISHED' | 'DRAFT' | 'ARCHIVED', number>;
+
+export interface ProductListResult {
+  items: Product[];
+  meta: PaginatedMeta;
+  /** Storefront: corrected query that was used when the original found nothing. */
+  suggestion: string | null;
+  /** Owner: product counts per status for the current search / filters. */
+  statusCounts?: ProductStatusCounts;
+}
+
+export interface ProductFacets {
+  total: number;
+  categories: Array<{ id: string; slug: string; name: string; parentId: string | null; count: number }>;
+  brands: Array<{ id: string; slug: string; name: string; order: number; count: number }>;
+  sizes: Array<{ value: string; count: number }>;
+  colors: Array<{ name: string; hex: string | null; count: number }>;
+  inStockCount: number;
+  onSaleCount: number;
+  price: { min: number; max: number };
+}
+
+type ProductListResponse =
+  | BackendProduct[]
+  | (ApiResponse<BackendProduct[]> & {
+      meta?: Partial<PaginatedMeta> & {
+        suggestion?: string;
+        statusCounts?: ProductStatusCounts;
+      };
+    });
+
+function buildProductQuery(query: ProductListQuery): string {
+  const sp = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === '') continue;
+    if (value === 'all' && key !== 'ruleValue' && key !== 'search') continue;
+    if (Array.isArray(value)) {
+      if (value.length) sp.set(key, value.join(','));
+    } else if (key === 'status') {
+      sp.set(key, String(value).toUpperCase());
+    } else {
+      sp.set(key, String(value));
+    }
+  }
+  return sp.toString();
 }
 
 export const productService = {
@@ -160,6 +244,59 @@ export const productService = {
   /**
    * Get all products from the backend with optional query filters
    */
+  /**
+   * One page of products, filtered, searched and sorted on the server.
+   * Use this for every list screen; `meta` carries the totals.
+   */
+  async listProducts(
+    query: ProductListQuery = {},
+    storefront = false,
+    init?: { signal?: AbortSignal },
+  ): Promise<ProductListResult> {
+    const path = storefront ? '/customer/catalog/products' : '/owner/products';
+    const qs = buildProductQuery(query);
+    const res = await apiClient.get<ProductListResponse>(qs ? `${path}?${qs}` : path, undefined, init?.signal);
+    const list = Array.isArray(res) ? res : res?.data;
+    if (!Array.isArray(list)) throw new Error('Invalid product list response');
+    const meta = (!Array.isArray(res) && res?.meta) || undefined;
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 50;
+    return {
+      items: list.map(mapBackendProductToFrontend),
+      meta: {
+        total: meta?.total ?? list.length,
+        page: meta?.page ?? page,
+        limit: meta?.limit ?? limit,
+        totalPages: meta?.totalPages ?? 1,
+        hasNextPage: meta?.hasNextPage ?? false,
+        hasPreviousPage: meta?.hasPreviousPage ?? page > 1,
+      },
+      suggestion: meta?.suggestion ?? null,
+      statusCounts: meta?.statusCounts,
+    };
+  },
+
+  /** Storefront filter-panel counts for the same query as listProducts. */
+  async getProductFacets(
+    query: ProductListQuery = {},
+    init?: { signal?: AbortSignal },
+  ): Promise<ProductFacets> {
+    const { page: _page, limit: _limit, sort: _sort, ...rest } = query;
+    void _page; void _limit; void _sort;
+    const qs = buildProductQuery(rest);
+    const res = await apiClient.get<ApiResponse<ProductFacets>>(
+      qs ? `/customer/catalog/products/facets?${qs}` : '/customer/catalog/products/facets',
+      undefined,
+      init?.signal,
+    );
+    if (!res?.data) throw new Error('Invalid product facets response');
+    return res.data;
+  },
+
+  /**
+   * Every product matching the filters (walks all pages).
+   * Prefer listProducts: this exists for callers that genuinely need the full set.
+   */
   async getProducts(params?: {
     category?: string;
     subcategory?: string;
@@ -168,40 +305,16 @@ export const productService = {
     status?: ProductStatus | 'all';
     search?: string;
   }, storefront = false): Promise<Product[]> {
-    const searchParams = new URLSearchParams();
-    if (params?.category && params.category !== 'all') {
-      searchParams.append('category', params.category);
-    }
-    if (params?.subcategory && params.subcategory !== 'all') {
-      searchParams.append('subcategory', params.subcategory);
-    }
-    if (params?.brand && params.brand !== 'all') {
-      searchParams.append('brand', params.brand);
-    }
-    if (params?.collection && params.collection !== 'all') {
-      searchParams.append('collection', params.collection);
-    }
-    if (params?.status && params.status !== 'all') {
-      searchParams.append('status', params.status.toUpperCase());
-    }
-    if (params?.search) {
-      searchParams.append('search', params.search);
-    }
-
-    const path = storefront ? '/customer/catalog/products' : '/owner/products';
     const items: Product[] = [];
-    for (let page = 1; ; page++) {
-      if (storefront) {
-        searchParams.set('page', String(page));
-        searchParams.set('limit', '100');
-      }
-      const query = searchParams.toString();
-      const res = await apiClient.get<ApiResponse<BackendProduct[]> | BackendProduct[]>(query ? `${path}?${query}` : path);
-      const list = Array.isArray(res) ? res : res?.data;
-      if (!Array.isArray(list)) throw new Error('Invalid product list response');
-      items.push(...list.map(mapBackendProductToFrontend));
-      if (!storefront || list.length < 100) return items;
+    for (let page = 1; page <= 500; page++) {
+      const { items: batch, meta } = await this.listProducts(
+        { ...params, page, limit: 100 },
+        storefront,
+      );
+      items.push(...batch);
+      if (!meta.hasNextPage || batch.length === 0) break;
     }
+    return items;
   },
 
   /**
@@ -268,6 +381,14 @@ export const productService = {
       console.error(`Failed to delete product ${idOrSlug}:`, err);
       throw err;
     }
+  },
+
+  /**
+   * Save drag & drop order (product ids, top to bottom).
+   * May be a filtered subset: those products are rearranged among their own slots.
+   */
+  async reorderProducts(ids: string[]): Promise<void> {
+    await apiClient.patch('/owner/products/reorder', { ids });
   },
 
   /**

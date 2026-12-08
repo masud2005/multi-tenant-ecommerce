@@ -15,6 +15,14 @@ import { Type } from 'class-transformer';
 import { ReturnResolution } from '../../../../../prisma/generated/client';
 
 export class CreateReturnItemDto {
+  @ApiPropertyOptional({
+    description:
+      'Order item id. Recommended; otherwise the item is matched by title, size and color.',
+  })
+  @IsOptional()
+  @IsString()
+  orderItemId?: string;
+
   @ApiProperty({
     description: 'Product or item title',
     example: 'Artisan Full-Grain Leather Sandal',
@@ -42,15 +50,16 @@ export class CreateReturnItemDto {
   @Min(1)
   qty: number;
 
-  @ApiProperty({
-    description: 'Unit price of the item',
+  @ApiPropertyOptional({
+    description:
+      'Ignored: the refund always uses the price paid on the order. Kept for older clients.',
     example: 3200,
   })
-  @IsNotEmpty()
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  price: number;
+  price?: number;
 
   @ApiPropertyOptional({
     description: 'Variant size',
