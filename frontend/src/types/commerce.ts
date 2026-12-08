@@ -6,10 +6,16 @@ export interface CategoryItemData {
   image: string;
   blurb: string;
   subcategories: string[];
+  /** Slugs of `subcategories`, same order (used for API calls such as reorder). */
+  subcategoryKeys?: string[];
   parentKey?: string;
   seoTitle?: string;
   seoDescription?: string;
   status?: 'published' | 'draft' | 'hidden';
+  /** Product count from the backend (database categories only) */
+  productCount?: number;
+  /** Product count per subcategory name, from the backend */
+  subcategoryCounts?: Record<string, number>;
 }
 
 export interface CartItem {
@@ -64,6 +70,8 @@ export interface Address {
 }
 
 export interface OrderItem {
+  /** Order line id (from the server) */
+  id?: string;
   productId: string;
   variantId: string;
   title: string;

@@ -1,6 +1,14 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import {
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
 import {
   ReturnResolution,
   ReturnStatus,
@@ -96,7 +104,7 @@ export class QueryReturnDto {
     enum: ['createdAt', 'amount', 'status', 'updatedAt'],
     description: 'Field to sort by',
   })
-  @IsString()
+  @IsIn(['createdAt', 'amount', 'status', 'updatedAt'])
   @IsOptional()
   sortBy?: 'createdAt' | 'amount' | 'status' | 'updatedAt' = 'createdAt';
 
@@ -105,7 +113,7 @@ export class QueryReturnDto {
     enum: ['asc', 'desc'],
     description: 'Sort direction',
   })
-  @IsString()
+  @IsIn(['asc', 'desc'])
   @IsOptional()
   sortOrder?: 'asc' | 'desc' = 'desc';
 }

@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
 import { LOW_STOCK_THRESHOLD } from '@/utils/pricing';
+import { Pagination } from '@/components/ui/Pagination';
 import type { InventoryVariantItem } from '@/services/inventory-service';
 
 interface InventoryTableProps {
@@ -16,6 +17,9 @@ interface InventoryTableProps {
   searchQuery: string;
   stockFilter: string;
   onAdjustClick: (item: InventoryVariantItem) => void;
+  /** Rows per page; enables the page controls together with onPageChange */
+  pageSize?: number;
+  onPageChange?: (page: number) => void;
 }
 
 export function InventoryTable({
@@ -27,6 +31,8 @@ export function InventoryTable({
   searchQuery,
   stockFilter,
   onAdjustClick,
+  pageSize,
+  onPageChange,
 }: InventoryTableProps) {
   return (
     <>
@@ -138,16 +144,28 @@ export function InventoryTable({
         </table>
       </div>
 
-      <div className="flex items-center justify-between border-t border-line px-4 py-3 text-xs text-ink-muted">
-        <p>
-          Showing {items.length} of {totalCount} variants
-        </p>
-        {totalPages > 1 && (
+      {onPageChange && totalPages > 1 ? (
+        <Pagination
+          className="border-t border-line px-4 pt-3 pb-3"
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalItems={totalCount}
+          pageSize={pageSize ?? (items.length || 1)}
+          itemLabel="variants"
+          onPageChange={onPageChange}
+        />
+      ) : (
+        <div className="flex items-center justify-between border-t border-line px-4 py-3 text-xs text-ink-muted">
           <p>
-            Page {currentPage} of {totalPages}
+            Showing {items.length} of {totalCount} variants
           </p>
-        )}
-      </div>
+          {totalPages > 1 && (
+            <p>
+              Page {currentPage} of {totalPages}
+            </p>
+          )}
+        </div>
+      )}
     </>
   );
 }

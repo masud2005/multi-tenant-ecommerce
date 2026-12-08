@@ -20,6 +20,7 @@ import {
 import { OrderService } from './order.service';
 import {
   OrderQueryDto,
+  PaymentQueryDto,
   UpdateOrderStatusDto,
   AddOrderNoteDto,
   RefundOrderDto,
@@ -55,6 +56,23 @@ export class OrderController {
   ) {
     const tenantId = tenantHeader || user?.tenantId;
     return this.orderService.getOrders(query, tenantId);
+  }
+
+  // Paginated payment records (MFS payments, COD collections, refunds) with summary totals
+  @Get('payments')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'List payment records with server-side filters and summary totals',
+  })
+  @ApiResponse({ status: 200, description: 'Payments retrieved successfully' })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  async getPayments(
+    @Query() query: PaymentQueryDto,
+    @CurrentUser() user?: AuthUser,
+    @Headers('x-tenant-id') tenantHeader?: string,
+  ) {
+    const tenantId = tenantHeader || user?.tenantId;
+    return this.orderService.getPayments(query, tenantId);
   }
 
   // Get full details of a specific order by ID or order number

@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { Upload, AlertTriangle, Search, Loader2, RefreshCw, Trash2, Check, Image as ImageIcon, Plus } from 'lucide-react';
 import { mediaService, type MediaAsset } from '@/services/media-service';
@@ -14,7 +14,13 @@ import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/button';
 import { BulkMediaUploadModal } from '@/components/dashboard/admin/media/BulkMediaUploadModal';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { cn } from '@/utils/cn';
+import type { PaginatedMeta } from '@/types';
+
+// 30 fills whole rows of the 2 / 3 / 5 column grid
+const PAGE_SIZE = 30;
 
 export default function AdminMediaPage() {
   const [assets, setAssets] = useState<MediaAsset[]>([]);
@@ -37,27 +43,71 @@ export default function AdminMediaPage() {
     unusedCount: 0,
   });
 
-  // Fetch media from backend
+  // Search, filter and pagination all happen on the server
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
+  const search = useDebouncedValue(q.trim(), 350);
+  const listQuery = useMemo(
+    () => ({ filter, search: search || undefined }),
+    [filter, search],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+    setSelectedIds([]);
+  }
+
+  // Fetch one page of media from backend
+  const requestId = useRef(0);
   const fetchMedia = useCallback(async () => {
+    const id = ++requestId.current;
     try {
       setIsLoading(true);
       const res = await mediaService.getMedia({
-        filter: filter !== 'all' ? filter : undefined,
-        search: q.trim() || undefined,
+        filter: listQuery.filter !== 'all' ? listQuery.filter : undefined,
+        search: listQuery.search,
+        page,
+        limit: PAGE_SIZE,
       });
+      if (id !== requestId.current) return; // a newer request is in flight
 
       if (res?.data) {
+        const pagination = res.data.pagination;
+        // Page beyond the end (e.g. after deleting the last items): step back
+        if (
+          (res.data.assets || []).length === 0 &&
+          page > 1 &&
+          pagination &&
+          pagination.totalPages < page
+        ) {
+          setPage(Math.max(1, pagination.totalPages));
+          return;
+        }
         setAssets(res.data.assets || []);
+        if (pagination) {
+          setMeta({
+            total: pagination.total,
+            page: pagination.page,
+            limit: pagination.limit,
+            totalPages: pagination.totalPages,
+            hasNextPage: pagination.hasNextPage ?? pagination.page < pagination.totalPages,
+            hasPreviousPage: pagination.hasPreviousPage ?? pagination.page > 1,
+          });
+        }
         if (res.data.metrics) {
           setMetrics(res.data.metrics);
         }
       }
     } catch (err: unknown) {
+      if (id !== requestId.current) return;
       console.warn('Could not fetch media library:', err);
     } finally {
-      setIsLoading(false);
+      if (id === requestId.current) setIsLoading(false);
     }
-  }, [filter, q]);
+  }, [listQuery, page]);
 
   useEffect(() => {
     fetchMedia();
@@ -185,7 +235,7 @@ export default function AdminMediaPage() {
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search files by name…"
+              placeholder="Search files by name or alt text…"
               aria-label="Search media"
               className="h-9 w-full rounded-md border border-line bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-ink-muted focus:border-clay focus:outline-none"
             />
@@ -197,9 +247,9 @@ export default function AdminMediaPage() {
             aria-label="Filter"
           >
             {[
-              ['all', `All (${metrics.total || assets.length})`],
-              ['noalt', `Missing alt (${metrics.noAltCount || assets.filter((a) => !a.alt).length})`],
-              ['unused', `Unused (${metrics.unusedCount || assets.filter((a) => a.usedIn === 0).length})`],
+              ['all', `All (${metrics.total})`],
+              ['noalt', `Missing alt (${metrics.noAltCount})`],
+              ['unused', `Unused (${metrics.unusedCount})`],
             ].map(([v, l]) => (
               <button
                 key={v}
@@ -233,7 +283,9 @@ export default function AdminMediaPage() {
                 }
                 className="text-ink-muted hover:text-ink underline cursor-pointer"
               >
-                {allSelected ? 'Deselect all' : `Select all unused (${selectableAssets.length})`}
+                {allSelected
+                  ? 'Deselect all'
+                  : `Select all unused on this page (${selectableAssets.length})`}
               </button>
               <button
                 type="button"
@@ -371,6 +423,21 @@ export default function AdminMediaPage() {
               );
             })}
           </ul>
+        )}
+
+        {meta && meta.totalPages > 1 && (
+          <Pagination
+            className="border-t border-line px-4 pt-3 pb-3"
+            currentPage={page}
+            totalPages={meta.totalPages}
+            totalItems={meta.total}
+            pageSize={meta.limit}
+            itemLabel="files"
+            onPageChange={(p) => {
+              setSelectedIds([]);
+              setPage(p);
+            }}
+          />
         )}
 
         {/* Image Detail Drawer */}

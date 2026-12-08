@@ -5,8 +5,12 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useStore } from '@/contexts/StoreContext';
 import { emptyFilters, type FilterState } from '../ShopFilters';
 import type { Sort, ActiveChip } from '../view';
-import { searchProducts } from '@/utils/search';
-import { productPrice, productStock } from '@/utils/pricing';
+import {
+  productService,
+  type ProductFacets,
+  type ProductListQuery,
+} from '@/services/product-service';
+import type { PaginatedMeta, Product } from '@/types';
 import { collectionService } from '@/services/collection-service';
 import { brandService } from '@/services/brand-service';
 import { categoryService } from '@/services/category-service';
@@ -20,7 +24,7 @@ const PAGE_SIZE = 12;
 export type ShopMode = 'shop' | 'category' | 'collection' | 'brand' | 'search';
 
 export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
-  const { products, categories, collections: storeCollections } = useStore();
+  const { categories, collections: storeCollections, registerProducts } = useStore();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -39,7 +43,7 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
     onSale: searchParams.get('sale') === '1',
   }));
   const [sort, setSort] = useState<Sort>(
-    (searchParams.get('sort') as Sort) ?? (mode === 'search' ? 'relevance' : 'popular')
+    (searchParams.get('sort') as Sort) ?? (mode === 'search' ? 'relevance' : 'featured')
   );
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [page, setPage] = useState(1);
@@ -152,313 +156,165 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
   const brand: BrandItem | undefined =
     mode === 'brand' ? dbBrand || undefined : undefined;
 
-  // 1. Filter base products list based on view mode
-  const { base, suggestion } = useMemo(() => {
-    const live = products.filter((p) => p.status === 'published');
-    if (mode === 'search') {
-      const r = searchProducts(live, q);
-      return { base: r.results, suggestion: r.suggestion };
+  // ------------------------------------------------------------------
+  // Server-side listing: filtering, sorting, pagination and facets all
+  // happen in the backend. Only one page of products is ever loaded.
+  // ------------------------------------------------------------------
+  const searchTerm = mode === 'search' ? q.trim() : '';
+  const listQuery = useMemo<ProductListQuery>(
+    () => ({
+      search: searchTerm || undefined,
+      category: mode === 'category' ? slug : undefined,
+      collection: mode === 'collection' ? slug : undefined,
+      brand: mode === 'brand' ? slug : undefined,
+      subcategory: sub || undefined,
+      categories: filters.categories,
+      brands: filters.brands,
+      sizes: filters.sizes,
+      colors: filters.colors,
+      minPrice: filters.minPrice ? Number(filters.minPrice) || undefined : undefined,
+      maxPrice: filters.maxPrice ? Number(filters.maxPrice) || undefined : undefined,
+      inStock: filters.inStock || undefined,
+      onSale: filters.onSale || undefined,
+      minRating: filters.minRating || undefined,
+    }),
+    [searchTerm, mode, slug, sub, filters],
+  );
+  const queryKey = JSON.stringify(listQuery);
+  // A search page with an empty query shows nothing (as before)
+  const enabled = mode !== 'search' || searchTerm.length > 0;
+
+  // Any change of filters, sort or page size starts again from page 1
+  // (reset during render so no request is made for a stale page)
+  const resetKey = `${queryKey}|${sort}|${pageSize}`;
+  const [prevResetKey, setPrevResetKey] = useState(resetKey);
+  if (prevResetKey !== resetKey) {
+    setPrevResetKey(resetKey);
+    setPage(1);
+  }
+
+  const [results, setResults] = useState<Product[]>([]);
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
+  const [suggestion, setSuggestion] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!enabled) {
+      setResults([]);
+      setMeta(null);
+      setSuggestion(null);
+      setLoading(false);
+      return;
     }
-    let list = live;
-    if (category && mode === 'category')
-      list = list.filter(
-        (p) => p.category === category.key && (!sub || p.subcategory === sub)
-      );
-    if (collection) {
-      if (collection.type === 'rule' && collection.ruleDetails) {
-        const v = (collection.ruleDetails.value || '').toLowerCase().trim();
-        list = list.filter((p) => {
-          if (collection.ruleDetails!.field === 'Tag') {
-            return p.tags?.some((t) => t.toLowerCase().includes(v));
-          }
-          if (collection.ruleDetails!.field === 'Price') {
-            const num = Number(collection.ruleDetails!.value);
-            if (isNaN(num)) return false;
-            return (p.salePrice ?? p.price) < num;
-          }
-          return p.title.toLowerCase().includes(v);
-        });
-      } else {
-        list = list.filter((p) => p.collections?.includes(collection.slug));
-      }
+    const controller = new AbortController();
+    setLoading(true);
+    productService
+      .listProducts({ ...listQuery, sort, page, limit: pageSize }, true, {
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        // Asked for a page past the end (e.g. catalog changed): go to the last one
+        if (res.items.length === 0 && page > 1 && res.meta.totalPages < page) {
+          setPage(Math.max(1, res.meta.totalPages));
+          return;
+        }
+        setResults(res.items);
+        registerProducts?.(res.items); // quick view / compare open instantly
+        setMeta(res.meta);
+        setSuggestion(res.suggestion);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        console.error('Failed to load products:', err);
+        setResults([]);
+        setMeta(null);
+        setLoading(false);
+      });
+    return () => controller.abort();
+    // listQuery is represented by queryKey
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, queryKey, sort, page, pageSize, registerProducts]);
+
+  // Facet counts (same query, without paging / sort)
+  const [facetData, setFacetData] = useState<ProductFacets | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      setFacetData(null);
+      return;
     }
-    if (brand) {
-      list = list.filter(
-        (p) =>
-          p.brand?.toLowerCase() === brand.name.toLowerCase() ||
-          p.brand?.toLowerCase() === brand.slug.toLowerCase()
-      );
-    }
-    return { base: list, suggestion: null };
-  }, [products, mode, q, category, collection, brand, sub]);
+    const controller = new AbortController();
+    productService
+      .getProductFacets(listQuery, { signal: controller.signal })
+      .then((f) => {
+        if (!controller.signal.aborted) setFacetData(f);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) console.error('Failed to load filters:', err);
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, queryKey]);
+
+  // Products in the current scope before filters (one main category each)
+  const scopeTotal = useMemo(
+    () =>
+      facetData
+        ? facetData.categories
+            .filter((c) => !c.parentId)
+            .reduce((sum, c) => sum + c.count, 0)
+        : null,
+    [facetData],
+  );
 
   // Record customer search query event for analytics exactly ONCE per intentional search submission
   const lastLoggedSearchRef = useRef<string>('');
   useEffect(() => {
     const cleanQ = q.trim().toLowerCase();
-    if (mode === 'search' && cleanQ.length >= 2 && lastLoggedSearchRef.current !== cleanQ) {
+    if (
+      mode === 'search' &&
+      cleanQ.length >= 2 &&
+      scopeTotal !== null &&
+      lastLoggedSearchRef.current !== cleanQ
+    ) {
       lastLoggedSearchRef.current = cleanQ;
-      analyticsService.logCustomerSearch(cleanQ, base.length);
+      analyticsService.logCustomerSearch(cleanQ, scopeTotal);
     }
-  }, [mode, q, base.length]);
+  }, [mode, q, scopeTotal]);
 
-  // 2. Compute dynamic facets counts contextualized by active filters
   const facets = useMemo(() => {
-    // 1. Filter base products by selected Categories (for Brand, Size, Color facets)
-    const categoryFiltered = base.filter((p) => {
-      if (!filters.categories.length) return true;
-      const pCat = (p.category || '').toLowerCase();
-      const pSub = (p.subcategory || '').toLowerCase();
-
-      return filters.categories.some((c) => {
-        const cLower = c.toLowerCase();
-        if (pCat === cLower || pSub === cLower) return true;
-        const matchedCat = categories.find(
-          (cat) => cat.key.toLowerCase() === cLower || cat.name.toLowerCase() === cLower
-        );
-        if (matchedCat) {
-          if (
-            pCat === matchedCat.key.toLowerCase() ||
-            pCat === matchedCat.name.toLowerCase()
-          ) {
-            return true;
-          }
-          if (
-            matchedCat.subcategories?.some(
-              (s) => s.toLowerCase() === pSub || s.toLowerCase() === pCat
-            )
-          ) {
-            return true;
-          }
-        }
-        return false;
-      });
-    });
-
-    // 2. Filter further by selected Brands (for Size & Color facets)
-    const catBrandFiltered = categoryFiltered.filter((p) => {
-      if (!filters.brands.length) return true;
-      const pBrand = (p.brand || '').toLowerCase();
-      return filters.brands.some((b) => b.toLowerCase() === pBrand);
-    });
-
-    // 3. Category Counts (from base)
-    const catCountMap = new Map<string, number>();
-    base.forEach((p) => {
-      const pCat = p.category;
-      if (pCat) catCountMap.set(pCat, (catCountMap.get(pCat) ?? 0) + 1);
-    });
-
-    const categoryFacets = categories
-      .filter((c) => catCountMap.has(c.key) || catCountMap.has(c.name))
-      .map((c) => ({
-        key: c.key,
-        label: c.name,
-        count: catCountMap.get(c.key) ?? catCountMap.get(c.name) ?? 0,
-      }));
-
-    // 4. Brand Counts (contextualized by active category filter)
-    const brandCountMap = new Map<string, number>();
-    categoryFiltered.forEach((p) => {
-      if (p.brand) {
-        brandCountMap.set(p.brand, (brandCountMap.get(p.brand) ?? 0) + 1);
-      }
-    });
-    const brandFacets = Array.from(brandCountMap.entries()).map(([key, count]) => ({
-      key,
-      count,
-    }));
-
-    // 5. Size Counts (contextualized by active Category AND Brand filters)
-    const sizeCountMap = new Map<string, number>();
-    catBrandFiltered.forEach((p) => {
-      const productSizes = new Set<string>();
-      if (p.sizes && Array.isArray(p.sizes)) {
-        p.sizes.forEach((s) => {
-          if (s && s.trim()) productSizes.add(s.trim());
-        });
-      }
-      if (p.variants && Array.isArray(p.variants)) {
-        p.variants.forEach((v) => {
-          if (v.size && (v.enabled ?? true)) {
-            productSizes.add(v.size.trim());
-          }
-        });
-      }
-      productSizes.forEach((s) => {
-        sizeCountMap.set(s, (sizeCountMap.get(s) ?? 0) + 1);
-      });
-    });
-
-    // Standard ordering for common sizes
-    const standardOrder = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', 'Free Size'];
-    const sortedSizeKeys = Array.from(sizeCountMap.keys()).sort((a, b) => {
-      const idxA = standardOrder.indexOf(a);
-      const idxB = standardOrder.indexOf(b);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      return a.localeCompare(b);
-    });
-
-    const sizeFacets = sortedSizeKeys.map((s) => ({
-      size: s,
-      count: sizeCountMap.get(s) ?? 0,
-    }));
-
-    // 6. Color Counts (contextualized by Category and Brand)
-    const colorMap = new Map<string, { name: string; hex: string; count: number }>();
-    catBrandFiltered.forEach((p) => {
-      p.colors?.forEach((c) => {
-        const existing = colorMap.get(c.name);
-        if (existing) {
-          existing.count += 1;
-        } else {
-          colorMap.set(c.name, { name: c.name, hex: c.hex, count: 1 });
-        }
-      });
-    });
-    const colorFacets = Array.from(colorMap.values());
-
-    // 7. Stock & Sale Counts
-    const inStockCount = catBrandFiltered.filter(
-      (p) => productStock(p) > 0 || p.preorder
-    ).length;
-    const onSaleCount = catBrandFiltered.filter(
-      (p) => !!p.salePrice && p.salePrice < p.price
-    ).length;
-
+    const f = facetData;
+    if (!f) {
+      return { categories: [], brands: [], sizes: [], colors: [], inStockCount: 0, onSaleCount: 0 };
+    }
     return {
-      categories: categoryFacets,
-      brands: brandFacets,
-      sizes: sizeFacets,
-      colors: colorFacets,
-      inStockCount,
-      onSaleCount,
+      // Top-level categories only (subcategories are matched through their parent)
+      categories: f.categories
+        .filter((c) => !c.parentId && c.count > 0)
+        .map((c) => ({ key: c.slug || c.id, label: c.name, count: c.count })),
+      // Brands in the store's manual order (from the backend)
+      brands: f.brands.map((b) => ({ key: b.name, count: b.count })),
+      sizes: f.sizes.map((x) => ({ size: x.value, count: x.count })),
+      colors: f.colors.map((c) => ({ name: c.name, hex: c.hex || '#d4d4d4', count: c.count })),
+      inStockCount: f.inStockCount,
+      onSaleCount: f.onSaleCount,
     };
-  }, [base, categories, filters.categories, filters.brands]);
+  }, [facetData]);
 
-  // 3. Compute filtered and sorted results
-  const results = useMemo(() => {
-    let list = base.filter((p) => {
-      const price = productPrice(p);
-      if (
-        filters.categories.length &&
-        !filters.categories.some(
-          (c) =>
-            p.category === c ||
-            p.category?.toLowerCase() === c.toLowerCase() ||
-            categories.some(
-              (cat) =>
-                (cat.key === c || cat.name?.toLowerCase() === c.toLowerCase()) &&
-                (p.category === cat.key || p.category?.toLowerCase() === cat.name?.toLowerCase())
-            )
-        )
-      ) {
-        return false;
-      }
-      if (
-        sub &&
-        p.subcategory !== sub &&
-        p.subcategory?.toLowerCase() !== sub.toLowerCase()
-      ) {
-        return false;
-      }
-      if (
-        filters.brands.length &&
-        !filters.brands.some((b) => b.toLowerCase() === (p.brand || '').toLowerCase())
-      ) {
-        return false;
-      }
-      if (filters.sizes.length) {
-        const matchesProductSize = (p.sizes || []).some((s) =>
-          filters.sizes.some((fs) => fs.toLowerCase() === s.toLowerCase())
-        );
-        const matchesVariantSize = (p.variants || []).some(
-          (v) =>
-            (v.enabled ?? true) &&
-            filters.sizes.some((fs) => fs.toLowerCase() === (v.size || '').toLowerCase())
-        );
-        if (!matchesProductSize && !matchesVariantSize) {
-          return false;
-        }
-      }
-      if (
-        filters.colors.length &&
-        !p.colors.some((c) =>
-          filters.colors.some((fc) => fc.toLowerCase() === c.name.toLowerCase())
-        )
-      ) {
-        return false;
-      }
-      if (filters.minPrice && price < Number(filters.minPrice)) return false;
-      if (filters.maxPrice && price > Number(filters.maxPrice)) return false;
-      if (filters.inStock && productStock(p) === 0 && !p.preorder) return false;
-      if (filters.onSale && (!p.salePrice || p.salePrice >= p.price)) return false;
-      if (filters.minRating && p.rating < filters.minRating) return false;
-      return true;
-    });
+  const total = meta?.total ?? 0;
+  const hasBaseProducts = scopeTotal === null ? total > 0 : scopeTotal > 0;
 
-    // Helper to determine category selection order (index in filters.categories)
-    const getCategoryPriority = (p: (typeof base)[number]) => {
-      if (!filters.categories.length) return 0;
-      const pCat = (p.category || '').toLowerCase();
-      const pSub = (p.subcategory || '').toLowerCase();
-
-      for (let i = 0; i < filters.categories.length; i++) {
-        const c = filters.categories[i].toLowerCase();
-        if (pCat === c || pSub === c) return i;
-
-        const matchedCat = categories.find(
-          (cat) => cat.key.toLowerCase() === c || cat.name.toLowerCase() === c
-        );
-        if (matchedCat) {
-          if (
-            pCat === matchedCat.key.toLowerCase() ||
-            pCat === matchedCat.name.toLowerCase()
-          ) {
-            return i;
-          }
-          if (
-            matchedCat.subcategories?.some(
-              (s) => s.toLowerCase() === pSub || s.toLowerCase() === pCat
-            )
-          ) {
-            return i;
-          }
-        }
-      }
-      return 999;
-    };
-
-    list = [...list].sort((a, b) => {
-      // 1. Primary order: Category selection order (most recently selected category first)
-      if (filters.categories.length > 1) {
-        const priorityA = getCategoryPriority(a);
-        const priorityB = getCategoryPriority(b);
-        if (priorityA !== priorityB) {
-          return priorityA - priorityB;
-        }
-      }
-
-      // 2. Secondary order: User's chosen sort order
-      switch (sort) {
-        case 'newest':
-          return b.createdAt.localeCompare(a.createdAt);
-        case 'price_asc':
-          return productPrice(a) - productPrice(b);
-        case 'price_desc':
-          return productPrice(b) - productPrice(a);
-        case 'rating':
-          return b.rating - a.rating;
-        case 'popular':
-          return b.sold - a.sold;
-        default:
-          return 0;
-      }
-    });
-    return list;
-  }, [base, filters, sort, categories, sub]);
+  // "You might like" picks, only needed when nothing matches
+  const [bestsellers, setBestsellers] = useState<Product[]>([]);
+  const needBestsellers = !loading && enabled && total === 0;
+  useEffect(() => {
+    if (!needBestsellers || bestsellers.length > 0) return;
+    productService
+      .listProducts({ isBestseller: true, limit: 4 }, true)
+      .then((res) => setBestsellers(res.items))
+      .catch(() => {});
+  }, [needBestsellers, bestsellers.length]);
 
   // 4. Compute active filter chips
   const activeChips: ActiveChip[] = useMemo(() => [
@@ -535,11 +391,6 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
     brand?.description ??
     (category ? category.blurb : undefined);
 
-  const bestsellers = useMemo(
-    () => products.filter((p) => p.isBestseller && p.status === 'published').slice(0, 4),
-    [products]
-  );
-
   const breadcrumbs = useMemo(() => [
     { to: '/', label: 'Home' },
     { to: '/shop', label: 'Shop' },
@@ -560,7 +411,9 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
     setPage,
     pageSize,
     setPageSize,
-    totalPages: Math.ceil(results.length / pageSize) || 1,
+    totalPages: meta?.totalPages || 1,
+    total,
+    loading,
     mobileFilters,
     setMobileFilters,
     collection,
@@ -568,7 +421,7 @@ export function useShopProducts(mode: ShopMode = 'shop', slug?: string) {
     category,
     facets,
     results,
-    base,
+    hasBaseProducts,
     activeChips,
     title,
     sub,

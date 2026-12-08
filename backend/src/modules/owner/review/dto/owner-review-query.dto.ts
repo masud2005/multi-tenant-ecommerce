@@ -9,6 +9,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { ToBoolean } from '../../../../common/transformers/query.transformers';
 
 export class OwnerReviewQueryDto {
   @ApiPropertyOptional({
@@ -47,7 +48,7 @@ export class OwnerReviewQueryDto {
       'Filter by replied status (true = has admin reply, false = pending reply)',
     example: false,
   })
-  @Type(() => Boolean)
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   hasReply?: boolean;
@@ -56,7 +57,7 @@ export class OwnerReviewQueryDto {
     description: 'Filter reviews containing customer photos only',
     example: true,
   })
-  @Type(() => Boolean)
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   withPhotosOnly?: boolean;

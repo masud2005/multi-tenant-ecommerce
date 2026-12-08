@@ -5,10 +5,15 @@ import { CreateCollectionDto } from './dto/create-collection.dto';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
 import {
+  MANUAL_ORDER_BY,
+  computeReorder,
+} from '../../../common/helpers/reorder.helper';
+import {
   ConflictException,
   NotFoundException,
 } from '../../../common/exceptions/business.exception';
-import { CollectionType } from '../../../../prisma/generated/client';
+import { CollectionType, Prisma } from '../../../../prisma/generated/client';
+import { collectionProductsWhere } from '../product/product-listing.query';
 
 @Injectable()
 export class CollectionService {
@@ -24,6 +29,42 @@ export class CollectionService {
       .trim()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)+/g, '');
+  }
+
+  /**
+   * Replace a manual collection's product list (ids in display order).
+   * Every id must be a live product of this store.
+   */
+  private async replaceManualProducts(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    collectionId: string,
+    productIds: string[],
+  ) {
+    const ids = Array.from(new Set(productIds));
+    if (ids.length > 0) {
+      const found = await tx.product.findMany({
+        where: { id: { in: ids }, tenantId, deletedAt: null },
+        select: { id: true },
+      });
+      if (found.length !== ids.length) {
+        const have = new Set(found.map((p) => p.id));
+        const missing = ids.filter((id) => !have.has(id));
+        throw new NotFoundException(
+          `Product(s) ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? '…' : ''}`,
+        );
+      }
+    }
+    await tx.productCollection.deleteMany({ where: { collectionId } });
+    if (ids.length > 0) {
+      await tx.productCollection.createMany({
+        data: ids.map((productId, position) => ({
+          productId,
+          collectionId,
+          position,
+        })),
+      });
+    }
   }
 
   // Create a new collection with optional image upload and rollback support
@@ -61,9 +102,17 @@ export class CollectionService {
       },
     });
 
-    if (existingCollection) {
+    if (existingCollection && !existingCollection.deletedAt) {
       throw new ConflictException(
         `Collection with slug '${slug}' already exists in this store.`,
+      );
+    }
+
+    // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+    if (existingCollection?.deletedAt) {
+      await this.purgeCollection(
+        existingCollection.id,
+        existingCollection.image,
       );
     }
 
@@ -77,26 +126,50 @@ export class CollectionService {
     }
 
     try {
-      // Create collection in database
-      const collection = await this.prisma.collection.create({
-        data: {
-          tenantId,
-          name: dto.name,
-          slug,
-          description: dto.description,
-          image:
-            uploadedImageUrl ||
-            (typeof dto.image === 'string' ? dto.image : undefined),
-          seoTitle: dto.seoTitle,
-          seoDescription: dto.seoDescription,
-          type: dto.type ?? CollectionType.MANUAL,
-          rule: dto.rule ?? undefined,
-          isActive: dto.isActive ?? true,
-          isFeatured: dto.isFeatured ?? false,
-          order: dto.order ?? 0,
-          startsAt: dto.startsAt ? new Date(dto.startsAt) : undefined,
-          endsAt: dto.endsAt ? new Date(dto.endsAt) : undefined,
-        },
+      // New collections appear at the top of the manual order unless an order is given
+      let order = dto.order;
+      if (order === undefined) {
+        const top = await this.prisma.collection.aggregate({
+          where: { tenantId, deletedAt: null },
+          _min: { order: true },
+        });
+        order = (top._min.order ?? 0) - 1;
+      }
+
+      // Create collection (and its manual product list) in one transaction
+      const collection = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.collection.create({
+          data: {
+            tenantId,
+            name: dto.name,
+            slug,
+            description: dto.description,
+            image:
+              uploadedImageUrl ||
+              (typeof dto.image === 'string' ? dto.image : undefined),
+            seoTitle: dto.seoTitle,
+            seoDescription: dto.seoDescription,
+            type: dto.type ?? CollectionType.MANUAL,
+            rule: dto.rule ?? undefined,
+            isActive: dto.isActive ?? true,
+            isFeatured: dto.isFeatured ?? false,
+            order,
+            startsAt: dto.startsAt ? new Date(dto.startsAt) : undefined,
+            endsAt: dto.endsAt ? new Date(dto.endsAt) : undefined,
+          },
+        });
+        if (
+          created.type === CollectionType.MANUAL &&
+          dto.productIds !== undefined
+        ) {
+          await this.replaceManualProducts(
+            tx,
+            tenantId,
+            created.id,
+            dto.productIds,
+          );
+        }
+        return created;
       });
 
       return ResponseHelper.created(
@@ -152,14 +225,18 @@ export class CollectionService {
           tenantId: collection.tenantId,
           slug,
           id: { not: collection.id },
-          deletedAt: null,
         },
       });
 
-      if (existingWithSlug) {
+      if (existingWithSlug && !existingWithSlug.deletedAt) {
         throw new ConflictException(
           `Collection with slug '${slug}' already exists in this store.`,
         );
+      }
+
+      // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+      if (existingWithSlug?.deletedAt) {
+        await this.purgeCollection(existingWithSlug.id, existingWithSlug.image);
       }
     }
 
@@ -173,31 +250,46 @@ export class CollectionService {
     }
 
     try {
-      // Update collection in database
-      const updatedCollection = await this.prisma.collection.update({
-        where: { id: collection.id },
-        data: {
-          name: dto.name ?? undefined,
-          slug: slug !== collection.slug ? slug : undefined,
-          description:
-            dto.description !== undefined ? dto.description : undefined,
-          image:
-            newImageUrl !== undefined
-              ? newImageUrl
-              : typeof dto.image === 'string'
-                ? dto.image
-                : undefined,
-          seoTitle: dto.seoTitle !== undefined ? dto.seoTitle : undefined,
-          seoDescription:
-            dto.seoDescription !== undefined ? dto.seoDescription : undefined,
-          type: dto.type ?? undefined,
-          rule: dto.rule !== undefined ? dto.rule : undefined,
-          isActive: dto.isActive !== undefined ? dto.isActive : undefined,
-          isFeatured: dto.isFeatured !== undefined ? dto.isFeatured : undefined,
-          order: dto.order !== undefined ? dto.order : undefined,
-          startsAt: dto.startsAt ? new Date(dto.startsAt) : undefined,
-          endsAt: dto.endsAt ? new Date(dto.endsAt) : undefined,
-        },
+      // Update collection (and its manual product list) in one transaction
+      const updatedCollection = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.collection.update({
+          where: { id: collection.id },
+          data: {
+            name: dto.name ?? undefined,
+            slug: slug !== collection.slug ? slug : undefined,
+            description:
+              dto.description !== undefined ? dto.description : undefined,
+            image:
+              newImageUrl !== undefined
+                ? newImageUrl
+                : typeof dto.image === 'string'
+                  ? dto.image
+                  : undefined,
+            seoTitle: dto.seoTitle !== undefined ? dto.seoTitle : undefined,
+            seoDescription:
+              dto.seoDescription !== undefined ? dto.seoDescription : undefined,
+            type: dto.type ?? undefined,
+            rule: dto.rule !== undefined ? dto.rule : undefined,
+            isActive: dto.isActive !== undefined ? dto.isActive : undefined,
+            isFeatured:
+              dto.isFeatured !== undefined ? dto.isFeatured : undefined,
+            order: dto.order !== undefined ? dto.order : undefined,
+            startsAt: dto.startsAt ? new Date(dto.startsAt) : undefined,
+            endsAt: dto.endsAt ? new Date(dto.endsAt) : undefined,
+          },
+        });
+        if (
+          updated.type === CollectionType.MANUAL &&
+          dto.productIds !== undefined
+        ) {
+          await this.replaceManualProducts(
+            tx,
+            tenantId,
+            updated.id,
+            dto.productIds,
+          );
+        }
+        return updated;
       });
 
       // Cleanup old image from storage if replaced
@@ -243,11 +335,29 @@ export class CollectionService {
           select: { products: true },
         },
       },
-      orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
+      orderBy: MANUAL_ORDER_BY,
     });
 
+    // Live product count per collection (rule collections evaluated in the DB)
+    const counts = await Promise.all(
+      collections.map((c) =>
+        this.prisma.product.count({
+          where: {
+            AND: [
+              {
+                tenantId,
+                deletedAt: null,
+                ...(storefront ? { status: 'PUBLISHED' as const } : {}),
+              },
+              collectionProductsWhere(c),
+            ],
+          },
+        }),
+      ),
+    );
+
     return ResponseHelper.success(
-      collections,
+      collections.map((c, i) => ({ ...c, productCount: counts[i] })),
       'Collections retrieved successfully',
     );
   }
@@ -307,7 +417,16 @@ export class CollectionService {
     );
   }
 
-  // Delete a collection (soft delete) and remove its image from storage
+  // Hard delete a collection row (product links cascade, products stay) and its image
+  private async purgeCollection(collectionId: string, image?: string | null) {
+    await this.prisma.collection.delete({ where: { id: collectionId } });
+
+    if (image) {
+      await this.storageService.deleteFile(image).catch(() => {});
+    }
+  }
+
+  // Permanently delete a collection and remove its image from storage
   async remove(idOrSlug: string, tenantId?: string) {
     if (!tenantId) {
       throw new ConflictException(
@@ -327,16 +446,43 @@ export class CollectionService {
       throw new NotFoundException('Collection');
     }
 
-    await this.prisma.collection.update({
-      where: { id: collection.id },
-      data: { deletedAt: new Date() },
-    });
+    await this.purgeCollection(collection.id, collection.image);
 
-    // Cleanup image from storage if exists
-    if (collection.image) {
-      await this.storageService.deleteFile(collection.image).catch(() => {});
+    return ResponseHelper.success(
+      null,
+      'Collection permanently deleted successfully',
+    );
+  }
+
+  // Persist a drag & drop order (full list or a filtered subset)
+  async reorder(ids: string[], tenantId?: string) {
+    if (!tenantId) {
+      throw new ConflictException(
+        'Tenant could not be resolved from authenticated user token.',
+      );
     }
 
-    return ResponseHelper.success(null, 'Collection deleted successfully');
+    const scope = await this.prisma.collection.findMany({
+      where: { tenantId, deletedAt: null },
+      select: { id: true, slug: true, order: true },
+      orderBy: MANUAL_ORDER_BY,
+    });
+
+    const updates = computeReorder(scope, ids, 'collections');
+    if (updates.length > 0) {
+      await this.prisma.$transaction(
+        updates.map((u) =>
+          this.prisma.collection.update({
+            where: { id: u.id },
+            data: { order: u.order },
+          }),
+        ),
+      );
+    }
+
+    return ResponseHelper.success(
+      { updated: updates.length },
+      'Collection order saved successfully',
+    );
   }
 }

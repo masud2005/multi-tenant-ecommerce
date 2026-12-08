@@ -46,14 +46,18 @@ export interface InventoryVariantItem {
   product: InventoryProductSummary;
 }
 
+export interface InventoryPagination {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasNextPage?: boolean;
+  hasPreviousPage?: boolean;
+}
+
 export interface InventoryOverviewData {
   stats: InventoryStats;
-  pagination: {
-    total: number;
-    page: number;
-    limit: number;
-    totalPages: number;
-  };
+  pagination: InventoryPagination;
   items: InventoryVariantItem[];
 }
 
@@ -114,6 +118,14 @@ export interface StockMovementItem {
 export interface StockMovementsData {
   items: StockMovementItem[];
   total: number;
+  /** Present on servers with paginated movements */
+  pagination?: InventoryPagination;
+}
+
+export interface QueryStockMovementsParams {
+  page?: number;
+  limit?: number;
+  search?: string;
 }
 
 export const inventoryService = {
@@ -157,6 +169,42 @@ export const inventoryService = {
       '/owner/inventory/adjust',
       payload,
     );
+  },
+
+  /** One page of the stock movement ledger (newest first). */
+  async getMovementsPage(
+    params: QueryStockMovementsParams = {},
+  ): Promise<ApiResponse<StockMovementsData>> {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', String(params.page));
+    if (params.limit) query.set('limit', String(params.limit));
+    if (params.search?.trim()) query.set('search', params.search.trim());
+    const qs = query.toString();
+    return await apiClient.get<ApiResponse<StockMovementsData>>(
+      `/owner/inventory/movements${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  /** Every variant matching the filters, walking pages of 100 (for CSV export). */
+  async getAllVariants(
+    params: Omit<QueryInventoryParams, 'page' | 'limit'> = {},
+  ): Promise<InventoryVariantItem[]> {
+    const all: InventoryVariantItem[] = [];
+    let page = 1;
+    let totalPages = 1;
+    while (page <= totalPages) {
+      const res = await inventoryService.getOverview({ ...params, page, limit: 100 });
+      const batch = res?.data?.items;
+      if (!Array.isArray(batch)) {
+        throw new Error(res?.message || 'Could not load inventory');
+      }
+      all.push(...batch);
+      totalPages = Math.max(1, Number(res?.data?.pagination?.totalPages) || 1);
+      if (batch.length === 0) break;
+      page += 1;
+      if (page > 500) break;
+    }
+    return all;
   },
 
   /** Recent stock movement ledger from DB (no mock). */

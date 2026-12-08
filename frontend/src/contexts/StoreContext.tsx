@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useMemo, useCallback, useEffect } from 'react';
 import { useTenant } from './TenantContext';
 import type { CartItem } from '@/types/commerce';
 import {
@@ -54,12 +54,40 @@ export function StoreProvider({ children, storefront = true }: { children: React
   // 7. Modals, Drawers & UI Navigation State
   const ui = useStoreUI();
 
+  // 7b. Keep the products the session refers to loaded (cart, compare,
+  //     quick view, recently viewed). The wishlist page loads its own pages.
+  //     Nothing else is preloaded.
+  const neededProductIds = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...cartState.cart.map((i) => i.productId),
+          ...ui.compare,
+          ...ui.recentlyViewed,
+          ...(ui.quickViewId ? [ui.quickViewId] : []),
+        ]),
+      ),
+    [cartState.cart, ui.compare, ui.recentlyViewed, ui.quickViewId],
+  );
+  const { ensureProducts, products: loadedProducts, missingIds } = catalog;
+  useEffect(() => {
+    void ensureProducts(neededProductIds);
+  }, [ensureProducts, neededProductIds]);
+  // Loading until every needed product is either loaded or known to be missing
+  const isProductsLoading = useMemo(() => {
+    if (catalog.isProductsLoading) return true;
+    const known = new Set(loadedProducts.flatMap((p) => [p.id, p.slug]));
+    return neededProductIds.some((id) => !known.has(id) && !missingIds.has(id));
+  }, [catalog.isProductsLoading, loadedProducts, missingIds, neededProductIds]);
+
   // 8. Unified Context Value Composition
   const value = useMemo<StoreContextValue>(
     () => ({
       // Catalog
       isStoreLoading: catalog.isStoreLoading,
-      isProductsLoading: catalog.isProductsLoading,
+      isProductsLoading,
+      ensureProducts: catalog.ensureProducts,
+      registerProducts: catalog.registerProducts,
       isCategoriesLoading: catalog.isCategoriesLoading,
       isCollectionsLoading: catalog.isCollectionsLoading,
       products: catalog.products,
@@ -111,6 +139,7 @@ export function StoreProvider({ children, storefront = true }: { children: React
       // Orders, Returns & Reviews
       orders: ordersState.orders,
       isOrdersLoading: ordersState.isOrdersLoading,
+      ordersTotal: ordersState.ordersTotal,
       refreshOrders: ordersState.loadOrdersFromBackend,
       returns: ordersState.returns,
       reviews: ordersState.reviews,
@@ -137,7 +166,7 @@ export function StoreProvider({ children, storefront = true }: { children: React
       recentlyViewed: ui.recentlyViewed,
       trackView: ui.trackView,
     }),
-    [catalog, cartState, wishlistState, auth, ordersState, ui]
+    [catalog, isProductsLoading, cartState, wishlistState, auth, ordersState, ui]
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

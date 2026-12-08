@@ -25,6 +25,8 @@ export interface CollectionItem {
   seoDescription?: string;
   startsAt?: string;
   endsAt?: string;
+  /** Live product count from the backend */
+  productCount?: number;
 }
 
 export interface CreateCollectionPayload {
@@ -36,6 +38,8 @@ export interface CreateCollectionPayload {
   seoDescription?: string;
   type?: 'MANUAL' | 'RULE';
   rule?: CollectionRule | string | null;
+  /** Manual collections: the full product list (ids, in display order) */
+  productIds?: string[];
   isActive?: boolean;
   isFeatured?: boolean;
   order?: number;
@@ -52,6 +56,8 @@ export interface UpdateCollectionPayload {
   seoDescription?: string;
   type?: 'MANUAL' | 'RULE';
   rule?: CollectionRule | string | null;
+  /** Manual collections: replaces the product list (ids, in display order) */
+  productIds?: string[];
   isActive?: boolean;
   isFeatured?: boolean;
   order?: number;
@@ -79,4 +85,6 @@ export interface CollectionResponseData {
   updatedAt: string;
   deletedAt: string | null;
   products?: Array<{ id: string; slug?: string; name?: string }>;
+  /** Live product count (rule collections evaluated on the server) */
+  productCount?: number;
 }

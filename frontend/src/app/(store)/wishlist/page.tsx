@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { HeartIcon, TrendingDownIcon, Loader2Icon } from 'lucide-react';
@@ -10,16 +10,18 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { productPrice, productStock, available } from '@/utils/pricing';
 import { formatBDT } from '@/utils/format';
 import type { Product } from '@/types/commerce';
+import { Pagination } from '@/components/ui/Pagination';
+import { wishlistService } from '@/services/wishlist-service';
+import { mapWishlistProductToDomain } from '@/contexts/store/useStoreWishlist';
+
+const PAGE_SIZE = 24;
 
 export default function WishlistPage() {
   const {
     user,
     wishlist,
-    wishlistProducts,
-    isWishlistLoading,
-    wishlistLoadError,
+    isWishlistLoading: isIdsLoading,
     refreshWishlist,
-    products,
     toggleWishlist,
     addToCart,
     setMiniCartOpen,
@@ -33,15 +35,47 @@ export default function WishlistPage() {
     }
   }, [refreshWishlist, user?.id]);
 
-  // Resolve items by matching catalog products first, then falling back to direct backend wishlist products
-  const items: Product[] = wishlist
-    .map((id) => {
-      const fromCatalog = products.find((p) => p.id === id);
-      if (fromCatalog) return fromCatalog;
-      const fromWishlistDb = wishlistProducts?.find((p) => p.id === id);
-      return fromWishlistDb || null;
-    })
-    .filter(Boolean) as Product[];
+  // Saved items, one server page at a time. Refetches when the wishlist changes
+  // (e.g. an item is removed) so pages and totals stay exact.
+  const [page, setPage] = useState(1);
+  const [items, setItems] = useState<Product[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [isPageLoading, setIsPageLoading] = useState(true);
+  const [wishlistLoadError, setWishlistLoadError] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const requestId = useRef(0);
+  const wishlistKey = wishlist.join(',');
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const id = ++requestId.current;
+    setIsPageLoading(true);
+    wishlistService
+      .getWishlist({ page, limit: PAGE_SIZE })
+      .then((res) => {
+        if (id !== requestId.current) return;
+        if (!Array.isArray(res?.data)) throw new Error('Invalid wishlist response');
+        const pages = res.meta?.totalPages ?? 1;
+        // Removed the last item of the last page: go back one page
+        if (res.data.length === 0 && page > 1 && pages < page) {
+          setPage(Math.max(1, pages));
+          return;
+        }
+        setItems(res.data.filter((item) => item.product?.id).map(mapWishlistProductToDomain));
+        setTotal(res.meta?.total ?? res.data.length);
+        setTotalPages(pages);
+        setWishlistLoadError(false);
+        setIsPageLoading(false);
+      })
+      .catch(() => {
+        if (id !== requestId.current) return;
+        setWishlistLoadError(true);
+        setIsPageLoading(false);
+      });
+  }, [user?.id, page, wishlistKey, reloadTick]);
+
+  const isWishlistLoading = isIdsLoading || isPageLoading;
 
   const moveToBag = (id: string) => {
     if (!user) {
@@ -51,7 +85,7 @@ export default function WishlistPage() {
       }
       return;
     }
-    const p = items.find((x) => x.id === id) || products.find((x) => x.id === id);
+    const p = items.find((x) => x.id === id);
     if (!p) return;
 
     if (p.sizes && p.sizes.length > 1) {
@@ -92,7 +126,7 @@ export default function WishlistPage() {
           <p className="mt-1 text-sm text-ink-muted">
             {wishlistLoadError
               ? 'Wishlist data could not be loaded.'
-              : `${items.length} saved ${items.length === 1 ? 'piece' : 'pieces'}`}
+              : `${total} saved ${total === 1 ? 'piece' : 'pieces'}`}
           </p>
         </div>
         {isWishlistLoading && (
@@ -114,7 +148,14 @@ export default function WishlistPage() {
           title="Wishlist unavailable"
           description="We could not load your saved items. Try again."
           action={
-            <Button onClick={() => void refreshWishlist?.()}>Try again</Button>
+            <Button
+              onClick={() => {
+                void refreshWishlist?.();
+                setReloadTick((t) => t + 1);
+              }}
+            >
+              Try again
+            </Button>
           }
         />
       ) : items.length === 0 ? (
@@ -202,6 +243,20 @@ export default function WishlistPage() {
             );
           })}
         </ul>
+      )}
+
+      {!wishlistLoadError && (
+        <Pagination
+          currentPage={page}
+          totalPages={totalPages}
+          totalItems={total}
+          pageSize={PAGE_SIZE}
+          itemLabel="saved pieces"
+          onPageChange={(p) => {
+            setPage(p);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
       )}
     </div>
   );

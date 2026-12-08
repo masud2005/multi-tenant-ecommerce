@@ -28,6 +28,7 @@ import { Textarea } from '@/components/ui/Textarea';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { Switch } from '@/components/ui/Switch';
 import { Badge } from '@/components/ui/Badge';
+import { ConfirmDeleteDialog } from '@/components/ui/ConfirmDeleteDialog';
 import { available } from '@/utils/pricing';
 import { formatBDT } from '@/utils/format';
 import type { Product, Variant, CategoryKey, CreateProductPayload } from '@/types';
@@ -108,6 +109,7 @@ export function ProductEditor({ id }: { id?: string }) {
   const [dbCollections, setDbCollections] = useState<CollectionResponseData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [p, setP] = useState<Product>(() => {
     if (existing) return existing;
     return {
@@ -445,14 +447,11 @@ export function ProductEditor({ id }: { id?: string }) {
     const targetId = id || existing?.id || p.id;
     if (!targetId) return;
 
-    if (!window.confirm(`Are you sure you want to delete "${p.title}"? This action cannot be undone.`)) {
-      return;
-    }
-
     setIsDeleting(true);
     try {
       await productService.deleteProduct(targetId);
-      toast.success('Product deleted successfully');
+      toast.success(`"${p.title}" has been permanently deleted`);
+      setConfirmDeleteOpen(false);
       router.push('/admin/products');
     } catch (err: unknown) {
       console.error('Failed to delete product:', err);
@@ -488,6 +487,20 @@ export function ProductEditor({ id }: { id?: string }) {
 
   return (
     <div className="w-full space-y-6 pb-24">
+      <ConfirmDeleteDialog
+        open={confirmDeleteOpen}
+        onClose={() => setConfirmDeleteOpen(false)}
+        onConfirm={handleDelete}
+        loading={isDeleting}
+        entityLabel="product"
+        entityName={p.title}
+        consequences={[
+          'All variants, images, inventory and reviews will be deleted.',
+          'It will be removed from collections, carts and wishlists.',
+          'Past orders keep their item details (title, SKU, price).',
+          'Tip: set the status to Archived instead if you only want to hide it.',
+        ]}
+      />
       <PageHeader
         back={{ href: '/admin/products', label: 'Products' }}
         title={existing ? p.title : 'Add product'}
@@ -516,7 +529,7 @@ export function ProductEditor({ id }: { id?: string }) {
                 variant="danger"
                 size="sm"
                 disabled={isDeleting || isSubmitting}
-                onClick={handleDelete}
+                onClick={() => setConfirmDeleteOpen(true)}
               >
                 {isDeleting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

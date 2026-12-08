@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 import Link from 'next/link';
@@ -31,6 +31,8 @@ import { Textarea } from '@/components/ui/Textarea';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Button } from '@/components/ui/button';
 import { MediaLightbox } from '@/components/ui/MediaLightbox';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { returnStatusMeta } from '@/utils/status';
 import { formatBDT, formatDate, formatDateTime } from '@/utils/format';
 import type { ReturnRequest, ReturnStatus } from '@/types/commerce';
@@ -39,6 +41,8 @@ import type { ReturnView } from '@/services/return-service';
 type Tab = 'all' | 'open' | 'requested' | 'in_progress' | 'closed';
 
 type ReturnWithExtras = ReturnView;
+
+const PAGE_SIZE = 25;
 
 function ReturnsContent() {
   const router = useRouter();
@@ -63,39 +67,72 @@ function ReturnsContent() {
     inProgress: 0,
     closed: 0,
   });
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<{
+    total: number;
+    totalPages: number;
+    limit: number;
+  } | null>(null);
+  const search = useDebouncedValue(q.trim(), 350);
+
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo(
+    () => ({
+      tab: tab !== 'all' ? tab : undefined,
+      search: search || undefined,
+    }),
+    [tab, search],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+  }
 
   // Fetch real returns from backend API
+  const requestId = useRef(0);
   const fetchReturns = useCallback(async () => {
+    const id = ++requestId.current;
     try {
       setIsLoading(true);
       const res = await returnService.getOwnerReturns({
-        tab: tab !== 'all' ? tab : undefined,
-        search: q.trim() || undefined,
-        limit: 100,
+        ...listQuery,
+        page,
+        limit: PAGE_SIZE,
       });
+      if (id !== requestId.current) return; // a newer request is in flight
 
       if (res?.data?.returns) {
+        const p = res.data.pagination;
+        // Page beyond the end (e.g. after the last item left this tab): step back
+        if (res.data.returns.length === 0 && page > 1 && p && p.totalPages < page) {
+          setPage(Math.max(1, p.totalPages));
+          return;
+        }
         setLiveReturns(res.data.returns);
+        if (p) {
+          setPagination({ total: p.total, totalPages: p.totalPages, limit: p.limit });
+        }
         if (res.data.counts) {
           setCounts(res.data.counts);
         }
       } else {
         setLiveReturns([]);
+        setPagination(null);
       }
     } catch (err) {
+      if (id !== requestId.current) return;
       console.warn('Could not fetch owner returns from backend:', err);
       toast.error('Could not load returns from server');
     } finally {
-      setIsLoading(false);
+      if (id === requestId.current) setIsLoading(false);
     }
-  }, [tab, q]);
+  }, [listQuery, page]);
 
-  // Initial & reactive fetch with debounce for search
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchReturns();
-    }, 250);
-    return () => clearTimeout(timer);
+    fetchReturns();
   }, [fetchReturns]);
 
   // Active selected return for Drawer
@@ -269,7 +306,7 @@ function ReturnsContent() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={fetchReturns}
+              onClick={() => fetchReturns()}
               disabled={isLoading}
               className="cursor-pointer"
             >
@@ -362,6 +399,18 @@ function ReturnsContent() {
                 description="New customer requests will appear here."
               />
             }
+          />
+        )}
+
+        {pagination && pagination.totalPages > 1 && (
+          <Pagination
+            className="border-t border-line px-4 pt-3 pb-3"
+            currentPage={page}
+            totalPages={pagination.totalPages}
+            totalItems={pagination.total}
+            pageSize={pagination.limit}
+            itemLabel="returns"
+            onPageChange={setPage}
           />
         )}
       </div>

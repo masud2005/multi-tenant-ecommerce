@@ -9,6 +9,7 @@ import type {
   DiscountQueryParams,
   ApplyDiscountPayload,
   ApplyDiscountResult,
+  PaginatedMeta,
 } from '@/types';
 
 export type {
@@ -19,6 +20,43 @@ export type {
   ApplyDiscountPayload,
   ApplyDiscountResult,
 };
+
+// Discount counts per status tab (honour search / type, ignore the status tab)
+export interface DiscountStatusCounts {
+  all: number;
+  ACTIVE: number;
+  SCHEDULED: number;
+  EXPIRED: number;
+  /** Missing from servers that predate the DISABLED status */
+  DISABLED: number;
+  [status: string]: number;
+}
+
+// Store-wide figures for the metric cards (not affected by filters)
+export interface DiscountSummary {
+  activeCount: number;
+  scheduledCount: number;
+  totalRedemptions: number;
+  totalSavings: number;
+}
+
+export interface DiscountListResult {
+  items: DiscountResponseData[];
+  meta: PaginatedMeta;
+  statusCounts?: DiscountStatusCounts;
+  summary?: DiscountSummary;
+}
+
+function buildDiscountQuery(params?: DiscountQueryParams): string {
+  const query = new URLSearchParams();
+  if (params?.search?.trim()) query.append('search', params.search.trim());
+  if (params?.status) query.append('status', params.status);
+  if (params?.type) query.append('type', params.type);
+  if (params?.page) query.append('page', String(params.page));
+  if (params?.limit) query.append('limit', String(params.limit));
+  const queryString = query.toString();
+  return `/owner/discounts${queryString ? `?${queryString}` : ''}`;
+}
 
 export const discountService = {
   // 1. Owner: Get all discounts with pagination and filters
@@ -36,6 +74,30 @@ export const discountService = {
     const endpoint = `/owner/discounts${queryString ? `?${queryString}` : ''}`;
 
     return await apiClient.get<PaginatedResponse<DiscountResponseData>>(endpoint);
+  },
+
+  // 1b. Owner: one server page of discounts plus tab counts and summary figures
+  async listDiscounts(params?: DiscountQueryParams): Promise<DiscountListResult> {
+    const res = await apiClient.get<
+      PaginatedResponse<DiscountResponseData> & {
+        meta?: PaginatedMeta & {
+          statusCounts?: DiscountStatusCounts;
+          summary?: DiscountSummary;
+        };
+      }
+    >(buildDiscountQuery(params));
+    const items = Array.isArray(res?.data) ? res.data : [];
+    const page = Number(params?.page) || 1;
+    const limit = Number(params?.limit) || 20;
+    const { statusCounts, summary, ...meta } = res?.meta ?? {
+      page,
+      limit,
+      total: items.length,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPreviousPage: false,
+    };
+    return { items, meta, statusCounts, summary };
   },
 
   // 2. Owner: Get single discount details and redemptions by ID or Code

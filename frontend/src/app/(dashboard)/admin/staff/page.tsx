@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { UserPlus, ShieldCheck, Check, Plus, Pencil, Trash2, AlertTriangle } from 'lucide-react';
 import {
@@ -23,10 +23,14 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { Pagination } from '@/components/ui/Pagination';
 import { timeAgo } from '@/utils/format';
 import { cn } from '@/utils/cn';
 import { staffService } from '@/services/staff-service';
 import type { PermissionAction, AdminModule } from '@/types/commerce';
+import type { PaginatedMeta } from '@/types/api';
+
+const STAFF_PAGE_SIZE = 25;
 
 const EMPTY_COUNTERS = {
   total: 0,
@@ -109,6 +113,8 @@ export default function AdminStaffPage() {
   const [members, setMembers] = useState<StaffRowItem[]>([]);
   const [roleList, setRoleList] = useState<RoleItem[]>([]);
   const [counters, setCounters] = useState(EMPTY_COUNTERS);
+  const [memberPage, setMemberPage] = useState(1);
+  const [memberMeta, setMemberMeta] = useState<PaginatedMeta | null>(null);
 
   // Modal / Drawer loading and form states
   const [invite, setInvite] = useState(false);
@@ -140,13 +146,10 @@ export default function AdminStaffPage() {
   const [deletingRole, setDeletingRole] = useState<RoleItem | null>(null);
   const [isDeletingRole, setIsDeletingRole] = useState(false);
 
-  // Real-time API data loader — never fall back to seed data
+  // Real-time API data loader for roles — never fall back to seed data
   const loadData = useCallback(async () => {
     try {
-      const [membersResult, rolesResult] = await Promise.allSettled([
-        staffService.getStaffMembers(),
-        staffService.getRoles(),
-      ]);
+      const [rolesResult] = await Promise.allSettled([staffService.getRoles()]);
 
       if (
         rolesResult.status === 'fulfilled' &&
@@ -192,13 +195,43 @@ export default function AdminStaffPage() {
         setRoleMatrices({});
         setActiveRole('');
       }
+    } catch (err: unknown) {
+      toast.error(asApiError(err).message || 'Failed to load staff data');
+      setRoleList([]);
+      setRoleMatrices({});
+      setActiveRole('');
+    }
+  }, [activeRole]);
 
-      if (
-        membersResult.status === 'fulfilled' &&
-        membersResult.value?.success &&
-        Array.isArray(membersResult.value.data?.members)
-      ) {
-        const liveMembers: StaffRowItem[] = membersResult.value.data.members.map((m) => ({
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  // Staff members: one server page at a time
+  const membersRequestId = useRef(0);
+  const loadMembers = useCallback(async () => {
+    const id = ++membersRequestId.current;
+    try {
+      const res = await staffService.getStaffMembers({
+        page: memberPage,
+        limit: STAFF_PAGE_SIZE,
+      });
+      if (id !== membersRequestId.current) return; // a newer request is in flight
+
+      if (res?.success && Array.isArray(res.data?.members)) {
+        const pageMeta = res.data.meta ?? null;
+        // Page beyond the end (e.g. after removing the last member): step back
+        if (
+          res.data.members.length === 0 &&
+          memberPage > 1 &&
+          pageMeta &&
+          pageMeta.totalPages < memberPage
+        ) {
+          setMemberPage(Math.max(1, pageMeta.totalPages));
+          return;
+        }
+
+        const liveMembers: StaffRowItem[] = res.data.members.map((m) => ({
           id: m.id,
           name: m.name || m.email.split('@')[0],
           email: m.email,
@@ -212,36 +245,33 @@ export default function AdminStaffPage() {
         }));
 
         setMembers(liveMembers);
-        setCounters(membersResult.value.data.counters ?? {
+        setMemberMeta(pageMeta);
+        setCounters(res.data.counters ?? {
           ...EMPTY_COUNTERS,
-          total: liveMembers.length,
-          seatsUsed: liveMembers.length,
+          total: pageMeta?.total ?? liveMembers.length,
+          seatsUsed: pageMeta?.total ?? liveMembers.length,
           active: liveMembers.filter((s) => s.status === 'active').length,
           invited: liveMembers.filter((s) => s.status === 'invited').length,
           deactivated: liveMembers.filter((s) => s.status === 'deactivated').length,
         });
       } else {
-        const msg =
-          membersResult.status === 'rejected'
-            ? membersResult.reason?.message
-            : membersResult.value?.message;
-        toast.error(msg || 'Failed to load staff members');
+        toast.error(res?.message || 'Failed to load staff members');
         setMembers([]);
+        setMemberMeta(null);
         setCounters(EMPTY_COUNTERS);
       }
     } catch (err: unknown) {
-      toast.error(asApiError(err).message || 'Failed to load staff data');
+      if (id !== membersRequestId.current) return;
+      toast.error(asApiError(err).message || 'Failed to load staff members');
       setMembers([]);
-      setRoleList([]);
-      setRoleMatrices({});
-      setActiveRole('');
+      setMemberMeta(null);
       setCounters(EMPTY_COUNTERS);
     }
-  }, [activeRole]);
+  }, [memberPage]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    loadMembers();
+  }, [loadMembers]);
 
   const currentRoleObj = roleList.find((r) => r.name === activeRole);
   const locked = activeRole === 'Owner' || !can('staff', 'update');
@@ -763,6 +793,18 @@ export default function AdminStaffPage() {
                   </tbody>
                 </table>
               </div>
+            )}
+
+            {memberMeta && memberMeta.totalPages > 1 && (
+              <Pagination
+                className="border-t border-line px-4 pt-3 pb-3"
+                currentPage={memberPage}
+                totalPages={memberMeta.totalPages}
+                totalItems={memberMeta.total}
+                pageSize={memberMeta.limit}
+                onPageChange={setMemberPage}
+                itemLabel="staff members"
+              />
             )}
           </Panel>
         )}

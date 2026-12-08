@@ -10,12 +10,15 @@ interface InventoryLedgerTableProps {
   movements: StockMovementItem[];
   loading?: boolean;
   error?: string | null;
+  /** Active search: changes the empty state wording */
+  searchQuery?: string;
 }
 
 export function InventoryLedgerTable({
   movements,
   loading = false,
   error = null,
+  searchQuery = '',
 }: InventoryLedgerTableProps) {
   if (loading) {
     return (
@@ -31,6 +34,17 @@ export function InventoryLedgerTable({
       <div className="border-t border-line py-16 text-center">
         <p className="text-sm font-medium text-ink">Could not load movements</p>
         <p className="mt-1 text-xs text-ink-muted">{error}</p>
+      </div>
+    );
+  }
+
+  if (movements.length === 0 && searchQuery.trim()) {
+    return (
+      <div className="border-t border-line py-16 text-center">
+        <p className="text-sm font-medium text-ink">No movements match your search</p>
+        <p className="mt-1 text-xs text-ink-muted">
+          Try a different SKU, product title, reference, note or name.
+        </p>
       </div>
     );
   }

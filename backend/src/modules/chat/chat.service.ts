@@ -462,10 +462,6 @@ export class ChatService {
       tenantId: resolvedTenantId,
     };
 
-    if (status && status !== 'all') {
-      where.status = status;
-    }
-
     if (search?.trim()) {
       const q = search.trim();
       where.OR = [
@@ -475,27 +471,52 @@ export class ChatService {
       ];
     }
 
-    const [total, conversations, totalUnread] = await Promise.all([
-      this.prisma.conversation.count({ where }),
-      this.prisma.conversation.findMany({
-        where,
-        include: {
-          messages: {
-            orderBy: { createdAt: 'desc' },
-            take: 1,
+    // Per-status tab counts honour the search but not the status filter itself
+    const countWhere: Prisma.ConversationWhereInput = { ...where };
+
+    if (status && status !== 'all') {
+      where.status = status;
+    }
+
+    const [total, conversations, totalUnread, statusGroups] =
+      await Promise.all([
+        this.prisma.conversation.count({ where }),
+        this.prisma.conversation.findMany({
+          where,
+          include: {
+            messages: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
           },
-        },
-        orderBy: { lastMessageAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.conversation.count({
-        where: {
-          tenantId: resolvedTenantId,
-          unreadByOwner: { gt: 0 },
-        },
-      }),
-    ]);
+          orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }],
+          skip,
+          take: limit,
+        }),
+        this.prisma.conversation.count({
+          where: {
+            tenantId: resolvedTenantId,
+            unreadByOwner: { gt: 0 },
+          },
+        }),
+        this.prisma.conversation.groupBy({
+          by: ['status'],
+          where: countWhere,
+          _count: { _all: true },
+        }),
+      ]);
+
+    const statusCounts: Record<string, number> = {
+      all: 0,
+      active: 0,
+      resolved: 0,
+      archived: 0,
+    };
+    for (const group of statusGroups) {
+      statusCounts[group.status] =
+        (statusCounts[group.status] ?? 0) + group._count._all;
+      statusCounts.all += group._count._all;
+    }
 
     const formatted = conversations.map((conv) => {
       const lastMsg = conv.messages[0];
@@ -540,6 +561,7 @@ export class ChatService {
     const meta = {
       ...ResponseHelper.buildPaginationMeta(total, page, limit),
       totalUnread,
+      statusCounts,
     };
 
     return ResponseHelper.paginated(

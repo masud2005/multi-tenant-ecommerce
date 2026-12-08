@@ -1,5 +1,5 @@
 import { apiClient } from './api-client';
-import type { ApiResponse } from '@/types';
+import type { ApiResponse, PaginatedMeta } from '@/types';
 import { unchangedEnvelope } from '@/types/api';
 import type { ReturnRequest, ReturnResolution, ReturnStatus } from '@/types/commerce';
 export interface OwnerReturnQueryParams {
@@ -94,10 +94,13 @@ export interface CreateCustomerReturnPayload {
   customerName?: string;
   photos?: string[];
   items: {
+    /** Order line id; the server takes price and details from it */
+    orderItemId?: string;
     title: string;
     image?: string;
     qty: number;
-    price: number;
+    /** Ignored by the server (the order price is used) */
+    price?: number;
     size?: string;
     color?: string;
   }[];
@@ -263,11 +266,18 @@ export const returnService = {
   },
 
   // 5. Fetch previous return requests for logged-in customer
-  async getCustomerReturns(orderId?: string): Promise<ApiResponse<ReturnView[]>> {
-    const endpoint = orderId
-      ? `/customer/returns?orderId=${encodeURIComponent(orderId)}`
-      : '/customer/returns';
-    const res = await apiClient.get<ApiResponse<BackendReturn[]>>(endpoint);
+  async getCustomerReturns(
+    orderId?: string,
+    params?: { page?: number; limit?: number },
+  ): Promise<ApiResponse<ReturnView[]> & { meta?: PaginatedMeta }> {
+    const qs = new URLSearchParams();
+    if (orderId) qs.set('orderId', orderId);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const endpoint = qs.toString() ? `/customer/returns?${qs.toString()}` : '/customer/returns';
+    const res = await apiClient.get<ApiResponse<BackendReturn[]> & { meta?: PaginatedMeta }>(
+      endpoint,
+    );
     if (Array.isArray(res?.data)) {
       return {
         ...res,

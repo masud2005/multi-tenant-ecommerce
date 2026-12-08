@@ -6,11 +6,15 @@ import { ProductCard } from '@/components/store/product/ProductCard';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Pagination } from '@/components/ui/Pagination';
+import { Skeleton } from '@/components/ui/Skeleton';
 import type { Product } from '@/types';
 import { cn } from '@/utils/cn';
 
 export interface ShopProductGridProps {
+  /** The current page of products (already paginated by the server) */
   products: Product[];
+  /** True while a page is being fetched */
+  loading?: boolean;
   totalResults: number;
   currentPage: number;
   pageSize: number;
@@ -27,6 +31,7 @@ export interface ShopProductGridProps {
 
 export function ShopProductGrid({
   products,
+  loading = false,
   totalResults,
   currentPage,
   pageSize,
@@ -40,6 +45,29 @@ export function ShopProductGrid({
   query,
   hasBaseProducts,
 }: ShopProductGridProps) {
+  // First load: placeholders instead of a misleading "nothing found"
+  if (loading && products.length === 0) {
+    return (
+      <div
+        className={cn(
+          'pt-6',
+          layout === 'grid'
+            ? 'grid grid-cols-2 gap-x-4 gap-y-10 md:grid-cols-3 xl:grid-cols-4'
+            : 'space-y-6'
+        )}
+        aria-busy="true"
+      >
+        {Array.from({ length: Math.min(pageSize, 8) }).map((_, i) => (
+          <div key={i} className="space-y-3">
+            <Skeleton className="aspect-[3/4] w-full" />
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-4 w-1/3" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   if (products.length === 0) {
     return (
       <div className="pt-6">
@@ -86,19 +114,19 @@ export function ShopProductGrid({
     );
   }
 
-  // Slice products for the active page
-  const startIndex = (currentPage - 1) * pageSize;
-  const displayedProducts = products.slice(startIndex, startIndex + pageSize);
+  const displayedProducts = products;
 
   return (
     <>
       <div
         className={cn(
-          'pt-6',
+          'pt-6 transition-opacity',
+          loading && 'opacity-60',
           layout === 'grid'
             ? 'grid grid-cols-2 gap-x-4 gap-y-10 md:grid-cols-3 xl:grid-cols-4'
             : 'space-y-6'
         )}
+        aria-busy={loading}
       >
         {displayedProducts.map((p) => (
           <ProductCard key={p.id} product={p} layout={layout} />

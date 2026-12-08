@@ -35,7 +35,9 @@ export function ShopView({ mode = 'shop', slug }: ShopViewProps) {
     category,
     facets,
     results,
-    base,
+    total,
+    loading,
+    hasBaseProducts,
     activeChips,
     title,
     sub,
@@ -83,7 +85,7 @@ export function ShopView({ mode = 'shop', slug }: ShopViewProps) {
         {/* 3. Product Catalog Area */}
         <section aria-label="Products">
           <ShopToolbar
-            totalCount={results.length}
+            totalCount={total}
             activeChipsCount={activeChips.length}
             onOpenMobileFilters={() => setMobileFilters(true)}
             sort={sort}
@@ -100,7 +102,8 @@ export function ShopView({ mode = 'shop', slug }: ShopViewProps) {
 
           <ShopProductGrid
             products={results}
-            totalResults={results.length}
+            totalResults={total}
+            loading={loading}
             currentPage={page}
             pageSize={pageSize}
             totalPages={totalPages}
@@ -114,7 +117,7 @@ export function ShopView({ mode = 'shop', slug }: ShopViewProps) {
             onClearFilters={() => setFilters(emptyFilters)}
             mode={mode}
             query={q}
-            hasBaseProducts={base.length > 0}
+            hasBaseProducts={hasBaseProducts}
           />
         </section>
       </div>
@@ -127,7 +130,7 @@ export function ShopView({ mode = 'shop', slug }: ShopViewProps) {
         onFiltersChange={setFilters}
         facets={facets}
         hideCategory={mode === 'category'}
-        resultsCount={results.length}
+        resultsCount={total}
       />
     </div>
   );

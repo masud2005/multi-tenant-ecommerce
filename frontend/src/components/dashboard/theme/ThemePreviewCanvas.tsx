@@ -7,6 +7,8 @@ import { useTenant } from '@/contexts/TenantContext';
 import { useStore } from '@/contexts/StoreContext';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { cn } from '@/utils/cn';
+import { productService } from '@/services/product-service';
+import type { Product } from '@/types';
 import type { TenantTheme, ThemeSection } from '@/types/theme';
 import {
   HeroBanner,
@@ -144,7 +146,22 @@ export function ThemePreviewCanvas({ theme, focus = 'landing', landingConfig }: 
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   const { tenant } = useTenant();
-  const { categories, products, recentlyViewed } = useStore();
+  const { categories, recentlyViewed } = useStore();
+
+  // A small sample of published products for the preview (not the whole catalog)
+  const [products, setProducts] = useState<Product[]>([]);
+  useEffect(() => {
+    let active = true;
+    productService
+      .listProducts({ status: 'published', limit: 12 })
+      .then((res) => {
+        if (active) setProducts(res.items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const storeName = tenant?.name || 'Store';
 

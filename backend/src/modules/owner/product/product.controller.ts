@@ -25,6 +25,7 @@ import { ProductService } from './product.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { QueryProductDto } from './dto/query-product.dto';
+import { ReorderDto } from '../../../common/dto/reorder.dto';
 import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -103,6 +104,20 @@ export class ProductController {
     @CurrentUser() user?: AuthUser,
   ) {
     return this.productService.findOne(idOrSlug, user?.tenantId);
+  }
+
+  // Must be declared before ':idOrSlug' so "reorder" is not taken as a slug
+  @Patch('reorder')
+  @UseGuards(JwtAuthGuard, TenantRbacGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Save the drag & drop display order of products' })
+  @ApiResponse({ status: 200, description: 'Product order saved successfully' })
+  @ApiResponse({
+    status: 409,
+    description: 'List is stale or contains unknown products',
+  })
+  async reorder(@Body() dto: ReorderDto, @CurrentUser() user?: AuthUser) {
+    return this.productService.reorder(dto.ids, user?.tenantId);
   }
 
   @Patch(':idOrSlug')

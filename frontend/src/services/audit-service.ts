@@ -29,6 +29,8 @@ export interface AuditLogResponseData {
     page: number;
     limit: number;
     totalPages: number;
+    hasNextPage?: boolean;
+    hasPreviousPage?: boolean;
   };
   filters: {
     categories: string[];

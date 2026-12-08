@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useMemo, useState, useEffect, Suspense } from 'react';
+import React, { useMemo, useState, useEffect, useRef, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
 import { toast } from 'sonner';
@@ -38,13 +38,38 @@ import { Badge, type Tone } from '@/components/ui/Badge';
 import { Drawer } from '@/components/ui/Drawer';
 import { Textarea } from '@/components/ui/Textarea';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { customerService, mapBackendCustomerToFrontend, type CustomerDetailRecord } from '@/services/customer-service';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import {
+  customerService,
+  mapBackendCustomerToFrontend,
+  type CustomerDetailRecord,
+  type CustomerStatusCounts,
+  type OwnerCustomerQueryParams,
+} from '@/services/customer-service';
+import type { PaginatedMeta } from '@/types/api';
 import { orderStatusMeta } from '@/utils/status';
 import { formatBDT, formatDate } from '@/utils/format';
 import { cn } from '@/utils/cn';
 import type { Customer } from '@/types/commerce';
 
 const statusFilters = ['All', 'Active', 'Inactive'] as const;
+const PAGE_SIZE = 25;
+const EXPORT_PAGE_SIZE = 100;
+
+const statusParam = (s: (typeof statusFilters)[number]): 'all' | 'active' | 'inactive' =>
+  s === 'Active' ? 'active' : s === 'Inactive' ? 'inactive' : 'all';
+const statusCountKey = { All: 'all', Active: 'active', Inactive: 'inactive' } as const;
+
+// Segment filter (server enum values)
+const segmentOptions = [
+  { value: '', label: 'All segments' },
+  { value: 'VIP', label: 'VIP' },
+  { value: 'LOYAL', label: 'Loyal' },
+  { value: 'NEW', label: 'New' },
+  { value: 'AT_RISK', label: 'At risk' },
+  { value: 'WHOLESALE', label: 'Wholesale' },
+] as const;
 
 interface PurchasedItemDetail {
   id: string;
@@ -73,6 +98,7 @@ function CustomersContent() {
 
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState<(typeof statusFilters)[number]>('All');
+  const [segmentFilter, setSegmentFilter] = useState<string>('');
   const [customerList, setCustomerList] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -82,26 +108,121 @@ function CustomersContent() {
   const [customerDetail, setCustomerDetail] = useState<CustomerDetailRecord | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
-  // Fetch customers from backend API only
-  const fetchCustomers = async (searchQuery = q) => {
+  // Server-side pagination / filtering state
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
+  const [statusCounts, setStatusCounts] = useState<CustomerStatusCounts | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+  const search = useDebouncedValue(q.trim(), 350);
+
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo<OwnerCustomerQueryParams>(
+    () => ({
+      search: search || undefined,
+      status: statusParam(statusFilter),
+      segment: segmentFilter || undefined,
+    }),
+    [search, statusFilter, segmentFilter],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+  }
+
+  // Fetch one page of customers from the backend API
+  const requestId = useRef(0);
+  const fetchCustomers = useCallback(async () => {
+    const id = ++requestId.current;
+    setLoading(true);
     try {
-      setLoading(true);
-      const res = await customerService.getOwnerCustomers({ search: searchQuery });
-      if (res?.data?.customers && Array.isArray(res.data.customers)) {
-        setCustomerList(res.data.customers);
-      } else {
-        setCustomerList([]);
+      const res = await customerService.getOwnerCustomers({
+        ...listQuery,
+        page,
+        limit: PAGE_SIZE,
+      });
+      if (id !== requestId.current) return; // a newer request is in flight
+      const list = Array.isArray(res?.data?.customers) ? res.data.customers : [];
+      const nextMeta = res?.data?.meta ?? null;
+      // Page beyond the end (e.g. after a status change emptied it): step back
+      if (list.length === 0 && page > 1 && nextMeta && nextMeta.totalPages < page) {
+        setPage(Math.max(1, nextMeta.totalPages));
+        return;
       }
+      setCustomerList(list);
+      setMeta(nextMeta);
+      if (res?.data?.statusCounts) setStatusCounts(res.data.statusCounts);
     } catch {
+      if (id !== requestId.current) return;
       setCustomerList([]);
+      setMeta(null);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  };
+  }, [listQuery, page]);
 
   useEffect(() => {
     fetchCustomers();
-  }, []);
+  }, [fetchCustomers]);
+
+  // CSV export: walk every page of the current server-side filters
+  const handleExport = async () => {
+    try {
+      setIsExporting(true);
+      const all: Customer[] = [];
+      let exportPage = 1;
+      let totalPages = 1;
+      while (exportPage <= totalPages) {
+        const res = await customerService.getOwnerCustomers({
+          ...listQuery,
+          page: exportPage,
+          limit: EXPORT_PAGE_SIZE,
+        });
+        const batch = res?.data?.customers;
+        if (!Array.isArray(batch)) {
+          throw new Error(res?.message || 'Could not load customers');
+        }
+        all.push(...batch);
+        totalPages = Math.max(1, Number(res?.data?.meta?.totalPages) || 1);
+        if (batch.length === 0) break;
+        exportPage += 1;
+      }
+
+      const headers = ['Name', 'Email', 'Phone', 'Status', 'Orders', 'Total Spent', 'Tags'];
+      const csvRows = [headers.join(',')];
+      for (const c of all) {
+        csvRows.push(
+          [
+            `"${(c.name || '').replace(/"/g, '""')}"`,
+            `"${(c.email || '').replace(/"/g, '""')}"`,
+            `"${(c.phone || '').replace(/"/g, '""')}"`,
+            `"${c.status || ''}"`,
+            `"${c.orders ?? 0}"`,
+            `"${c.spent ?? 0}"`,
+            `"${(c.tags || []).join('; ').replace(/"/g, '""')}"`,
+          ].join(','),
+        );
+      }
+      const blob = new Blob([csvRows.join('\n')], {
+        type: 'text/csv;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `customers_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${all.length} customers`);
+    } catch (err: unknown) {
+      toast.error(asApiError(err).message || 'Failed to export customers');
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const activeId = searchParams.get('c');
   const active =
@@ -148,23 +269,8 @@ function CustomersContent() {
     router.push(`${pathname}?${p.toString()}`);
   };
 
-  // Filter rows by search and status
-  const rows = useMemo(() => {
-    return customerList.filter((c) => {
-      const matchesStatus =
-        statusFilter === 'All' ||
-        (statusFilter === 'Active' && c.status === 'active') ||
-        (statusFilter === 'Inactive' && c.status === 'inactive');
-
-      const matchesQuery =
-        !q ||
-        `${c.name} ${c.email} ${c.phone} ${(c.tags || []).join(' ')}`
-          .toLowerCase()
-          .includes(q.toLowerCase());
-
-      return matchesStatus && matchesQuery;
-    });
-  }, [customerList, statusFilter, q]);
+  // Search and status are filtered on the server: the rows are the current page
+  const rows = customerList;
 
   // Extract purchased items with full variant info across all orders
   const purchasedItems = useMemo<PurchasedItemDetail[]>(() => {
@@ -237,6 +343,8 @@ function CustomersContent() {
           ? `Customer ${customer.name} reactivated successfully`
           : `Customer ${customer.name} deactivated / banned successfully`,
       );
+      // Status tab counts (and a status-filtered page) come from the server
+      fetchCustomers();
     } catch (err: unknown) {
       toast.error(asApiError(err).message || 'Failed to update customer status');
     } finally {
@@ -347,10 +455,10 @@ function CustomersContent() {
       <PageHeader
         title="Customers"
         description={
-          loading
+          loading && !statusCounts
             ? 'Loading customer records...'
-            : `${customerList.length} total customers · ${
-                customerList.filter((c) => c.status === 'active').length
+            : `${statusCounts?.all ?? meta?.total ?? customerList.length} total customers · ${
+                statusCounts?.active ?? customerList.filter((c) => c.status === 'active').length
               } active accounts`
         }
         actions={
@@ -369,44 +477,8 @@ function CustomersContent() {
               action="export"
               variant="secondary"
               size="sm"
-              disabled={loading || rows.length === 0}
-              onClick={() => {
-                const headers = [
-                  'Name',
-                  'Email',
-                  'Phone',
-                  'Status',
-                  'Orders',
-                  'Total Spent',
-                  'Tags',
-                ];
-                const csvRows = [headers.join(',')];
-                for (const c of rows) {
-                  csvRows.push(
-                    [
-                      `"${(c.name || '').replace(/"/g, '""')}"`,
-                      `"${(c.email || '').replace(/"/g, '""')}"`,
-                      `"${(c.phone || '').replace(/"/g, '""')}"`,
-                      `"${c.status || ''}"`,
-                      `"${c.orders ?? 0}"`,
-                      `"${c.spent ?? 0}"`,
-                      `"${(c.tags || []).join('; ').replace(/"/g, '""')}"`,
-                    ].join(','),
-                  );
-                }
-                const blob = new Blob([csvRows.join('\n')], {
-                  type: 'text/csv;charset=utf-8;',
-                });
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = `customers_${new Date().toISOString().slice(0, 10)}.csv`;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                URL.revokeObjectURL(url);
-                toast.success(`Exported ${rows.length} customers`);
-              }}
+              disabled={loading || isExporting || (meta?.total ?? rows.length) === 0}
+              onClick={handleExport}
             >
               <Download className="h-4 w-4" aria-hidden /> Export
             </GuardedButton>
@@ -431,6 +503,19 @@ function CustomersContent() {
             />
           </div>
 
+          <select
+            aria-label="Filter by customer segment"
+            value={segmentFilter}
+            onChange={(e) => setSegmentFilter(e.target.value)}
+            className="h-9 w-full sm:w-auto rounded-md border border-line-strong bg-surface px-2.5 text-sm text-ink focus:border-clay focus:outline-none cursor-pointer"
+          >
+            {segmentOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+
           <div
             className="flex items-center gap-1 rounded-lg bg-subtle p-1 w-full sm:w-auto justify-center sm:justify-start overflow-x-auto scrollbar-none"
             role="group"
@@ -450,13 +535,18 @@ function CustomersContent() {
                 )}
               >
                 {s}
+                {statusCounts && (
+                  <span className="ml-1 tabular-nums text-ink-muted">
+                    ({statusCounts[statusCountKey[s]] ?? 0})
+                  </span>
+                )}
               </button>
             ))}
           </div>
         </div>
 
         {/* Loading Skeleton / Data Table */}
-        {loading ? (
+        {loading && rows.length === 0 ? (
           <div className="p-8 space-y-4">
             <div className="flex items-center justify-center gap-2 text-sm text-ink-muted py-6">
               <Loader2 className="h-5 w-5 animate-spin text-clay" />
@@ -481,6 +571,18 @@ function CustomersContent() {
                 description="When customers register or place orders in your store, they will appear here."
               />
             }
+          />
+        )}
+
+        {meta && meta.totalPages > 1 && (
+          <Pagination
+            className="border-t border-line px-4 pt-3 pb-3"
+            currentPage={page}
+            totalPages={meta.totalPages}
+            totalItems={meta.total}
+            pageSize={meta.limit}
+            onPageChange={setPage}
+            itemLabel="customers"
           />
         )}
       </div>

@@ -4,6 +4,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import {
   QueryInventoryDto,
   InventoryStockFilter,
+  QueryStockMovementsDto,
 } from './dto/query-inventory.dto';
 import { AdjustStockDto, StockAdjustmentType } from './dto/adjust-stock.dto';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
@@ -11,6 +12,8 @@ import {
   ConflictException,
   NotFoundException,
 } from '../../../common/exceptions/business.exception';
+
+const DEFAULT_LOW_STOCK_THRESHOLD = 5;
 
 @Injectable()
 export class InventoryService {
@@ -68,172 +71,214 @@ export class InventoryService {
     }
 
     // স্টক স্ট্যাটাস ফিল্টার (All, Low, Out)
+    // Low = on hand above zero and at or below the variant's own threshold
+    // (default 5), matching the lowStockCount stat card.
     if (query?.stockStatus === InventoryStockFilter.OUT) {
       where.stock = 0;
     } else if (query?.stockStatus === InventoryStockFilter.LOW) {
-      where.stock = { gt: 0, lte: 5 };
+      where.AND = [
+        {
+          OR: [
+            {
+              lowStockThreshold: null,
+              stock: { gt: 0, lte: DEFAULT_LOW_STOCK_THRESHOLD },
+            },
+            {
+              stock: {
+                gt: 0,
+                lte: this.prisma.productVariant.fields.lowStockThreshold,
+              },
+            },
+          ],
+        },
+      ];
     }
 
     // ৩. পেজিনেশন ও সর্টিং
     const page = query?.page && query.page > 0 ? Number(query.page) : 1;
-    const limit = query?.limit && query.limit > 0 ? Number(query.limit) : 50;
+    const limit =
+      query?.limit && query.limit > 0 ? Math.min(Number(query.limit), 100) : 50;
     const skip = (page - 1) * limit;
 
     // সর্টিং ডিরেকশন
     const sortOrder = query?.sortOrder === 'asc' ? 'asc' : 'desc';
-    let orderBy: Prisma.ProductVariantOrderByWithRelationInput = {
+    let primaryOrder: Prisma.ProductVariantOrderByWithRelationInput = {
       createdAt: sortOrder,
     };
 
     if (query?.sortBy === 'stock') {
-      orderBy = { stock: sortOrder };
+      primaryOrder = { stock: sortOrder };
     } else if (query?.sortBy === 'sku') {
-      orderBy = { sku: sortOrder };
+      primaryOrder = { sku: sortOrder };
+    } else if (query?.sortBy === 'title') {
+      primaryOrder = { product: { title: sortOrder } };
     } else if (query?.sortBy === 'updatedAt') {
-      orderBy = { updatedAt: sortOrder };
+      primaryOrder = { updatedAt: sortOrder };
     }
+    // id tiebreaker keeps paging deterministic
+    const orderBy: Prisma.ProductVariantOrderByWithRelationInput[] = [
+      primaryOrder,
+      { id: 'asc' },
+    ];
 
-    // ৪. ডাটাবেজ থেকে ভ্যারিয়েন্ট তালিকা এবং ফুল মেট্রিক্স ফেচ
-    const [allTenantVariants, filteredVariants, totalFiltered] =
-      await Promise.all([
-        // পুরো স্টোরের সামারি মেট্রিক্স হিসাবের জন্য
-        this.prisma.productVariant.findMany({
-          where: {
-            deletedAt: null,
-            product: {
-              tenantId,
-              deletedAt: null,
-            },
-          },
-          select: {
-            id: true,
-            stock: true,
-            reserved: true,
-            lowStockThreshold: true,
-            product: {
-              select: {
-                cost: true,
+    // ৪. ডাটাবেজ থেকে ভ্যারিয়েন্ট তালিকা এবং ফুল মেট্রিক্স ফেচ
+    const [stats, filteredVariants, totalFiltered] = await Promise.all([
+      // পুরো স্টোরের সামারি মেট্রিক্স (single aggregate query, no row load)
+      this.getStoreStockStats(tenantId),
+
+      // ফিল্টার করা আইটেম তালিকা (ইনভেন্টরি টেবিলের জন্য)
+      this.prisma.productVariant.findMany({
+        where,
+        include: {
+          product: {
+            select: {
+              id: true,
+              title: true,
+              slug: true,
+              price: true,
+              salePrice: true,
+              cost: true,
+              category: {
+                select: {
+                  id: true,
+                  name: true,
+                  slug: true,
+                },
               },
-            },
-          },
-        }),
-
-        // ফিল্টার করা আইটেম তালিকা (ইনভেন্টরি টেবিলের জন্য)
-        this.prisma.productVariant.findMany({
-          where,
-          include: {
-            product: {
-              select: {
-                id: true,
-                title: true,
-                slug: true,
-                price: true,
-                salePrice: true,
-                cost: true,
-                category: {
-                  select: {
-                    id: true,
-                    name: true,
-                    slug: true,
-                  },
+              brand: {
+                select: {
+                  id: true,
+                  name: true,
+                  slug: true,
                 },
-                brand: {
-                  select: {
-                    id: true,
-                    name: true,
-                    slug: true,
-                  },
-                },
-                images: {
-                  where: { isCover: true },
-                  take: 1,
-                  select: {
-                    url: true,
-                    alt: true,
-                  },
+              },
+              images: {
+                where: { isCover: true },
+                take: 1,
+                select: {
+                  url: true,
+                  alt: true,
                 },
               },
             },
           },
-          orderBy,
-          skip,
-          take: limit,
-        }),
-
-        // মোট ফিল্টার্ড সংখ্যা
-        this.prisma.productVariant.count({ where }),
-      ]);
-
-    // ৫. ড্যাশবোর্ড কার্ডসের জন্য ৪টি রিয়েল হিসাব তৈরি
-    let totalStockValue = 0;
-    let lowStockCount = 0;
-    let outOfStockCount = 0;
-    let totalStock = 0;
-
-    allTenantVariants.forEach((v) => {
-      const stock = v.stock ?? 0;
-      const threshold = v.lowStockThreshold ?? 5;
-      const cost = Number(v.product?.cost ?? 0);
-
-      totalStock += stock;
-      totalStockValue += stock * cost;
-
-      if (stock === 0) {
-        outOfStockCount++;
-      } else if (stock <= threshold) {
-        lowStockCount++;
-      }
-    });
-
-    // ৬. রেসপন্স রিটার্ন
-    return ResponseHelper.success(
-      {
-        stats: {
-          totalVariants: allTenantVariants.length,
-          totalStock,
-          totalStockValue,
-          lowStockCount,
-          outOfStockCount,
         },
-        pagination: {
-          total: totalFiltered,
-          page,
-          limit,
-          totalPages: Math.ceil(totalFiltered / limit),
+        orderBy,
+        skip,
+        take: limit,
+      }),
+
+      // মোট ফিল্টার্ড সংখ্যা
+      this.prisma.productVariant.count({ where }),
+    ]);
+
+    // ৫. রেসপন্স রিটার্ন
+    const meta = ResponseHelper.buildPaginationMeta(totalFiltered, page, limit);
+    return {
+      ...ResponseHelper.success(
+        {
+          stats,
+          pagination: meta,
+          items: filteredVariants,
         },
-        items: filteredVariants,
-      },
-      'Inventory overview retrieved successfully',
-    );
+        'Inventory overview retrieved successfully',
+      ),
+      meta,
+    };
   }
 
-  /** Recent stock movement ledger for the tenant (DB only — no seed). */
-  async getMovements(tenantId?: string, limit = 100) {
+  /**
+   * Store-wide stock metrics computed in the database (one aggregate query)
+   * instead of loading every variant row.
+   */
+  private async getStoreStockStats(tenantId: string) {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        totalVariants: bigint | number | null;
+        totalStock: bigint | number | string | null;
+        totalStockValue: Prisma.Decimal | number | string | null;
+        lowStockCount: bigint | number | null;
+        outOfStockCount: bigint | number | null;
+      }>
+    >`
+      SELECT
+        COUNT(*) AS "totalVariants",
+        COALESCE(SUM(v."stock"), 0) AS "totalStock",
+        COALESCE(SUM(v."stock" * COALESCE(p."cost", 0)), 0) AS "totalStockValue",
+        COUNT(*) FILTER (
+          WHERE v."stock" <> 0
+            AND v."stock" <= COALESCE(v."lowStockThreshold", ${DEFAULT_LOW_STOCK_THRESHOLD})
+        ) AS "lowStockCount",
+        COUNT(*) FILTER (WHERE v."stock" = 0) AS "outOfStockCount"
+      FROM product_variants v
+      INNER JOIN products p ON p."id" = v."productId"
+      WHERE v."deletedAt" IS NULL
+        AND p."tenantId" = ${tenantId}
+        AND p."deletedAt" IS NULL
+    `;
+    const r = rows[0];
+    return {
+      totalVariants: Number(r?.totalVariants ?? 0),
+      totalStock: Number(r?.totalStock ?? 0),
+      totalStockValue: Number(r?.totalStockValue ?? 0),
+      lowStockCount: Number(r?.lowStockCount ?? 0),
+      outOfStockCount: Number(r?.outOfStockCount ?? 0),
+    };
+  }
+
+  /** Stock movement ledger for the tenant (DB only — no seed), paginated. */
+  async getMovements(
+    tenantId?: string,
+    query: QueryStockMovementsDto | number = {},
+  ) {
     if (!tenantId) {
       throw new ConflictException(
         'Tenant could not be resolved from authenticated user token.',
       );
     }
 
-    const take = Math.min(Math.max(Number(limit) || 100, 1), 200);
-    const rows = await this.prisma.stockMovement.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: 'desc' },
-      take,
-      include: {
-        variant: {
-          select: {
-            id: true,
-            sku: true,
-            color: true,
-            size: true,
-            product: {
-              select: { id: true, title: true },
+    const q: QueryStockMovementsDto =
+      typeof query === 'number' ? { limit: query } : query;
+    const page = q.page && q.page > 0 ? Number(q.page) : 1;
+    const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 200);
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.StockMovementWhereInput = { tenantId };
+    const s = q.search?.trim();
+    if (s) {
+      where.OR = [
+        { ref: { contains: s, mode: 'insensitive' } },
+        { note: { contains: s, mode: 'insensitive' } },
+        { by: { contains: s, mode: 'insensitive' } },
+        { variant: { sku: { contains: s, mode: 'insensitive' } } },
+        {
+          variant: { product: { title: { contains: s, mode: 'insensitive' } } },
+        },
+      ];
+    }
+
+    const [rows, total] = await Promise.all([
+      this.prisma.stockMovement.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip,
+        take: limit,
+        include: {
+          variant: {
+            select: {
+              id: true,
+              sku: true,
+              color: true,
+              size: true,
+              product: {
+                select: { id: true, title: true },
+              },
             },
           },
         },
-      },
-    });
+      }),
+      this.prisma.stockMovement.count({ where }),
+    ]);
 
     const items = rows.map((m) => {
       const variantLabel = [m.variant?.color, m.variant?.size]
@@ -259,18 +304,29 @@ export class InventoryService {
       };
     });
 
-    return ResponseHelper.success(
-      { items, total: items.length },
-      'Stock movements retrieved successfully',
-    );
+    const meta = ResponseHelper.buildPaginationMeta(total, page, limit);
+    return {
+      ...ResponseHelper.success(
+        { items, total, pagination: meta },
+        'Stock movements retrieved successfully',
+      ),
+      meta,
+    };
   }
 
   /**
    * ধাপ ২: স্টক এডজাস্টমেন্ট (Stock Adjustment with Audit Log & Atomic Transaction)
    */
   async adjustStock(dto: AdjustStockDto, tenantId?: string, actor?: string) {
-    const targetTenantId =
-      dto.tenantId || tenantId || 'e0f8bdb1-da0a-4907-9d82-08ef1be77ac2';
+    // The store always comes from the signed-in owner's token. dto.tenantId is
+    // still accepted (old clients send it) but never trusted: an owner must not
+    // be able to change another store's stock.
+    if (!tenantId) {
+      throw new ConflictException(
+        'Tenant could not be resolved from authenticated user token.',
+      );
+    }
+    const targetTenantId = tenantId;
 
     // ১. ভ্যারিয়েন্ট ও টেন্যান্ট ওনারশিপ চেক
     const variant = await this.prisma.productVariant.findFirst({

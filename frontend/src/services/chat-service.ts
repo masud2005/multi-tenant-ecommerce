@@ -29,6 +29,19 @@ export interface Conversation {
   createdAt: string;
 }
 
+/** Meta of the owner conversation list (pagination + inbox counts from the server) */
+export interface OwnerConversationsMeta {
+  total?: number;
+  page?: number;
+  limit?: number;
+  totalPages?: number;
+  hasNextPage?: boolean;
+  hasPreviousPage?: boolean;
+  totalUnread?: number;
+  /** Conversations per status for the current search: all, active, resolved, archived */
+  statusCounts?: Record<string, number>;
+}
+
 export interface StartConversationPayload {
   conversationId?: string;
   customerName?: string;
@@ -141,7 +154,7 @@ class ChatService {
     search?: string;
     page?: number;
     limit?: number;
-  } = {}): Promise<{ items: Conversation[]; meta: { totalUnread?: number } }> {
+  } = {}): Promise<{ items: Conversation[]; meta: OwnerConversationsMeta }> {
     try {
       const searchParams = new URLSearchParams();
       if (query.status) searchParams.append('status', query.status);
@@ -153,7 +166,7 @@ class ChatService {
       const endpoint = `/owner/chat/conversations${queryString ? `?${queryString}` : ''}`;
 
       const res = await apiClient.get<
-        (ApiResponse<Conversation[]> & { meta?: { totalUnread?: number } }) | Conversation[]
+        (ApiResponse<Conversation[]> & { meta?: OwnerConversationsMeta }) | Conversation[]
       >(endpoint);
 
       if (res && !Array.isArray(res) && 'data' in res) {

@@ -27,6 +27,14 @@ export interface MediaResponseData {
     page: number;
     limit: number;
     totalPages: number;
+    hasNextPage?: boolean;
+    hasPreviousPage?: boolean;
+  };
+  /** Library-wide counts per filter tab (not affected by search/filter) */
+  counts?: {
+    all: number;
+    noalt: number;
+    unused: number;
   };
   metrics: {
     total: number;

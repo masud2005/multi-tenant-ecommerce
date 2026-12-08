@@ -5,8 +5,14 @@ import { StorageService } from '../../../shared/storage/storage.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { QueryProductDto } from './dto/query-product.dto';
+import { ProductListingQuery, combine } from './product-listing.query';
+import { ProductSearchSuggestion } from './product-search-suggestion';
 import { toInputJson } from '../../../common/helpers/json.helper';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
+import {
+  MANUAL_ORDER_BY,
+  computeReorder,
+} from '../../../common/helpers/reorder.helper';
 import {
   ConflictException,
   NotFoundException,
@@ -17,6 +23,8 @@ export class ProductService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storageService: StorageService,
+    private readonly listingQuery: ProductListingQuery,
+    private readonly searchSuggestion: ProductSearchSuggestion,
   ) {}
 
   // Create a new product with images, variants, collection associations, and rollback on failure
@@ -108,10 +116,15 @@ export class ProductService {
       },
     });
 
-    if (existingProduct) {
+    if (existingProduct && !existingProduct.deletedAt) {
       throw new ConflictException(
         `Product with slug '${slug}' already exists in this store.`,
       );
+    }
+
+    // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+    if (existingProduct?.deletedAt) {
+      await this.purgeProduct(existingProduct.id);
     }
 
     // 6. Validate Collection IDs if provided
@@ -226,9 +239,16 @@ export class ProductService {
 
     // 9. Create Product in database with transaction rollback for Cloudinary storage
     try {
+      // New products appear at the top of the manual order
+      const top = await this.prisma.product.aggregate({
+        where: { tenantId: resolvedTenantId, deletedAt: null },
+        _min: { order: true },
+      });
+
       const product = await this.prisma.product.create({
         data: {
           tenantId: resolvedTenantId,
+          order: (top._min.order ?? 0) - 1,
           title: dto.title.trim(),
           slug,
           shortDescription: dto.shortDescription?.trim() || undefined,
@@ -443,13 +463,17 @@ export class ProductService {
           tenantId: existingProduct.tenantId,
           slug,
           id: { not: existingProduct.id },
-          deletedAt: null,
         },
       });
-      if (conflict) {
+      if (conflict && !conflict.deletedAt) {
         throw new ConflictException(
           `Product with slug '${slug}' already exists in this store.`,
         );
+      }
+
+      // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+      if (conflict?.deletedAt) {
+        await this.purgeProduct(conflict.id);
       }
     }
 
@@ -716,92 +740,50 @@ export class ProductService {
     }
 
     if (!resolvedTenantId) {
-      return ResponseHelper.success([], 'Products retrieved successfully');
+      return ResponseHelper.paginated(
+        [],
+        ResponseHelper.buildPaginationMeta(0, 1, query?.limit ?? 50),
+        'Products retrieved successfully',
+      );
     }
 
-    const where: Prisma.ProductWhereInput = {
-      tenantId: resolvedTenantId,
-      deletedAt: null,
-    };
+    const q: QueryProductDto = query ?? {};
+    const page = q.page && q.page > 0 ? Math.floor(q.page) : 1;
+    const limit = Math.min(100, q.limit && q.limit > 0 ? Math.floor(q.limit) : 50);
 
-    // Filter by Status
-    if (storefront) {
-      where.status = 'PUBLISHED';
-    } else if (query?.status) {
-      where.status = query.status;
+    let listing = await this.listingQuery.build(resolvedTenantId, q, storefront);
+    let where = combine(listing);
+    let total = await this.prisma.product.count({ where });
+
+    // Storefront search with no hits: retry once with a typo-corrected query
+    let suggestion: string | null = null;
+    // (only when the words themselves match nothing, not when filters exclude everything)
+    if (
+      storefront &&
+      q.search &&
+      total === 0 &&
+      (await this.prisma.product.count({ where: combine({ scope: listing.scope }) })) === 0
+    ) {
+      suggestion = await this.searchSuggestion.suggest(resolvedTenantId, q.search);
+      if (suggestion) {
+        listing = await this.listingQuery.build(
+          resolvedTenantId,
+          q,
+          storefront,
+          suggestion,
+        );
+        where = combine(listing);
+        total = await this.prisma.product.count({ where });
+      }
     }
-
-    // Filter by Category (UUID or Slug)
-    if (query?.category && query.category !== 'all') {
-      where.category = {
-        OR: [{ id: query.category }, { slug: query.category }],
-      };
-    }
-
-    // Filter by Subcategory (UUID or Slug)
-    if (query?.subcategory && query.subcategory !== 'all') {
-      where.subcategory = {
-        OR: [{ id: query.subcategory }, { slug: query.subcategory }],
-      };
-    }
-
-    // Filter by Brand (UUID or Slug)
-    if (query?.brand && query.brand !== 'all') {
-      where.brand = {
-        OR: [{ id: query.brand }, { slug: query.brand }],
-      };
-    }
-
-    // Filter by Collection (UUID or Slug)
-    if (query?.collection && query.collection !== 'all') {
-      where.collections = {
-        some: {
-          collection: {
-            OR: [{ id: query.collection }, { slug: query.collection }],
-          },
-        },
-      };
-    }
-
-    // Filter by Flags
-    if (query?.isBestseller !== undefined) {
-      where.isBestseller = query.isBestseller;
-    }
-    if (query?.isNew !== undefined) {
-      where.isNew = query.isNew;
-    }
-
-    // Filter by Price Range
-    if (query?.minPrice !== undefined || query?.maxPrice !== undefined) {
-      where.price = {};
-      if (query.minPrice !== undefined) where.price.gte = query.minPrice;
-      if (query.maxPrice !== undefined) where.price.lte = query.maxPrice;
-    }
-
-    // Search Filter (Title, ShortDescription, Slug, Tags)
-    if (query?.search && query.search.trim()) {
-      const q = query.search.trim();
-      where.OR = [
-        { title: { contains: q, mode: 'insensitive' } },
-        { shortDescription: { contains: q, mode: 'insensitive' } },
-        { slug: { contains: q, mode: 'insensitive' } },
-        { tags: { has: q } },
-      ];
-    }
-
-    const page = query?.page && query.page > 0 ? Number(query.page) : 1;
-    const limit = query?.limit && query.limit > 0 ? Number(query.limit) : 50;
-    const skip = (page - 1) * limit;
-
-    const allowedSortFields = ['createdAt', 'price', 'title', 'sold', 'rating'];
-    const sortBy = allowedSortFields.includes(query?.sortBy || '')
-      ? query!.sortBy!
-      : 'createdAt';
-    const sortOrder = query?.sortOrder === 'asc' ? 'asc' : 'desc';
 
     const products = await this.prisma.product.findMany({
       where,
-      omit: storefront ? { cost: true } : undefined,
+      omit: {
+        cost: storefront,
+        searchText: true,
+        tagsText: true,
+      },
       include: {
         category: {
           select: {
@@ -823,6 +805,7 @@ export class ProductService {
             name: true,
             slug: true,
             logo: true,
+            order: true,
           },
         },
         images: {
@@ -851,12 +834,51 @@ export class ProductService {
           },
         },
       },
-      orderBy: [{ [sortBy]: sortOrder }, { id: 'asc' }],
-      skip,
+      orderBy: this.listingQuery.orderBy(q),
+      skip: (page - 1) * limit,
       take: limit,
     });
 
-    return ResponseHelper.success(products, 'Products retrieved successfully');
+    // Admin tabs: counts per status for the current search / filters
+    let statusCounts: Record<string, number> | undefined;
+    if (!storefront) {
+      const grouped = await this.prisma.product.groupBy({
+        by: ['status'],
+        where: combine({ ...listing, scope: listing.scope.filter((c) => !('status' in c)) }),
+        _count: { _all: true },
+      });
+      statusCounts = { all: 0, PUBLISHED: 0, DRAFT: 0, ARCHIVED: 0 };
+      grouped.forEach((g) => {
+        statusCounts![g.status] = g._count._all;
+        statusCounts!.all += g._count._all;
+      });
+    }
+
+    return ResponseHelper.paginated(
+      products,
+      {
+        ...ResponseHelper.buildPaginationMeta(total, page, limit),
+        ...(suggestion ? { suggestion } : {}),
+        ...(statusCounts ? { statusCounts } : {}),
+      },
+      'Products retrieved successfully',
+    );
+  }
+
+  // Facet counts for the storefront filter panel (same params as findAll)
+  async facets(query: QueryProductDto, tenantId: string, storefront = true) {
+    // Same typo correction as findAll, so facets describe the results shown
+    let searchOverride: string | undefined;
+    if (storefront && query.search) {
+      const scope = await this.listingQuery.build(tenantId, query, storefront);
+      const hits = await this.prisma.product.count({ where: combine({ scope: scope.scope }) });
+      if (hits === 0) {
+        searchOverride =
+          (await this.searchSuggestion.suggest(tenantId, query.search)) ?? undefined;
+      }
+    }
+    const data = await this.listingQuery.facets(tenantId, query, storefront, searchOverride);
+    return ResponseHelper.success(data, 'Product facets retrieved successfully');
   }
 
   // Get single product details by ID or Slug
@@ -943,49 +965,102 @@ export class ProductService {
     );
   }
 
-  // Delete product (soft delete) and remove its images from Cloudinary storage
+  /**
+   * Persist a drag & drop order. The manual order is one list per store, so
+   * every listing (all products, a category, a collection, a brand...) shows
+   * products in the same relative order. `ids` may be a filtered subset: those
+   * products are rearranged inside the slots they occupy.
+   */
+  async reorder(ids: string[], tenantId?: string) {
+    if (!tenantId) {
+      throw new ConflictException(
+        'Tenant could not be resolved from authenticated user token.',
+      );
+    }
+
+    const scope = await this.prisma.product.findMany({
+      where: { tenantId, deletedAt: null },
+      select: { id: true, slug: true, order: true },
+      orderBy: MANUAL_ORDER_BY,
+    });
+
+    const updates = computeReorder(scope, ids, 'products');
+    if (updates.length > 0) {
+      await this.prisma.$transaction(
+        updates.map((u) =>
+          this.prisma.product.update({
+            where: { id: u.id },
+            data: { order: u.order },
+          }),
+        ),
+      );
+    }
+
+    return ResponseHelper.success(
+      { updated: updates.length },
+      'Product order saved successfully',
+    );
+  }
+
+  // Permanently delete a product and clean up its images from storage
   async remove(idOrSlug: string, tenantId?: string) {
     if (!tenantId) {
       throw new ConflictException(
         'Tenant could not be resolved from authenticated user token.',
       );
     }
-    const resolvedTenantId = tenantId;
 
     const product = await this.prisma.product.findFirst({
       where: {
         OR: [{ id: idOrSlug }, { slug: idOrSlug }],
-        tenantId: resolvedTenantId,
+        tenantId,
         deletedAt: null,
       },
-      include: {
-        images: true,
-      },
+      select: { id: true },
     });
 
     if (!product) {
       throw new NotFoundException('Product');
     }
 
-    // Soft delete product and its variants in database transaction
-    await this.prisma.$transaction([
-      this.prisma.product.update({
-        where: { id: product.id },
-        data: { deletedAt: new Date() },
-      }),
-      this.prisma.productVariant.updateMany({
-        where: { productId: product.id },
-        data: { deletedAt: new Date() },
-      }),
-    ]);
+    await this.purgeProduct(product.id);
 
-    // Delete all product images from Cloudinary storage
-    if (product.images && product.images.length > 0) {
-      const urls = product.images.map((img) => img.url);
-      await this.storageService.deleteFiles(urls).catch(() => {});
+    return ResponseHelper.success(
+      null,
+      'Product permanently deleted successfully',
+    );
+  }
+
+  /**
+   * Hard delete a product row.
+   * DB relations take care of the rest:
+   * - images, variants (+ inventory), collection links, reviews, cart & wishlist items: Cascade
+   * - order items: productId / variantId -> NULL (title, sku, price, image are snapshotted)
+   * Images still referenced by an order item snapshot are kept in storage so
+   * order history does not show broken images.
+   */
+  private async purgeProduct(productId: string) {
+    const images = await this.prisma.productImage.findMany({
+      where: { productId },
+      select: { url: true },
+    });
+    const urls = images.map((img) => img.url);
+
+    const usedByOrders = urls.length
+      ? await this.prisma.orderItem.findMany({
+          where: { image: { in: urls } },
+          select: { image: true },
+          distinct: ['image'],
+        })
+      : [];
+    const keep = new Set(usedByOrders.map((o) => o.image));
+
+    await this.prisma.product.delete({ where: { id: productId } });
+
+    const removable = urls.filter((url) => !keep.has(url));
+    if (removable.length > 0) {
+      await this.storageService.deleteFiles(removable).catch(() => {});
     }
-
-    return ResponseHelper.success(null, 'Product deleted successfully');
   }
 
   // Helper to format text into URL-friendly slug

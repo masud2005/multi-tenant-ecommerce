@@ -23,6 +23,10 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { returnStatusMeta } from '@/utils/status';
 import { formatBDT, formatDate, formatDateTime } from '@/utils/format';
 import { cn } from '@/utils/cn';
+import { Pagination } from '@/components/ui/Pagination';
+import type { PaginatedMeta } from '@/types';
+
+const PAGE_SIZE = 10;
 import type { ReturnRequest, ReturnStatus } from '@/types/commerce';
 
 const flow: ReturnStatus[] = [
@@ -37,17 +41,26 @@ export default function AccountReturnsPage() {
   const { user } = useStore();
   const [returnsList, setReturnsList] = useState<ReturnView[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
   const [expandedTimelineId, setExpandedTimelineId] = useState<string | null>(null);
 
   // Fetch real customer returns from backend
   const fetchCustomerReturns = useCallback(async () => {
     setIsLoading(true);
     try {
-      const res = await returnService.getCustomerReturns();
+      const res = await returnService.getCustomerReturns(undefined, { page, limit: PAGE_SIZE });
       if (res?.data && Array.isArray(res.data)) {
+        const pages = res.meta?.totalPages ?? 1;
+        if (res.data.length === 0 && page > 1 && pages < page) {
+          setPage(Math.max(1, pages));
+          return;
+        }
         setReturnsList(res.data);
+        setMeta(res.meta ?? null);
       } else {
         setReturnsList([]);
+        setMeta(null);
       }
     } catch (err) {
       console.warn('Could not load customer returns:', err);
@@ -55,7 +68,7 @@ export default function AccountReturnsPage() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [page]);
 
   useEffect(() => {
     fetchCustomerReturns();
@@ -306,6 +319,21 @@ export default function AccountReturnsPage() {
             );
           })}
         </ul>
+      )}
+
+      {meta && meta.totalPages > 1 && (
+        <Pagination
+          className="pt-4"
+          currentPage={page}
+          totalPages={meta.totalPages}
+          totalItems={meta.total}
+          pageSize={meta.limit}
+          itemLabel="requests"
+          onPageChange={(p) => {
+            setPage(p);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
       )}
     </div>
   );

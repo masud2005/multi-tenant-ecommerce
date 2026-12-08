@@ -215,6 +215,7 @@ export default function ReturnRequestWizardPage({ params }: ReturnWizardPageProp
           photos: photoUrls,
           resolution: 'EXCHANGE',
           items: selectedItems.map((item) => ({
+            orderItemId: item.id || undefined,
             title: item.title,
             image: item.image || undefined,
             qty: item.qty || 1,

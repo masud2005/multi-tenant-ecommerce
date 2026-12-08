@@ -8,6 +8,9 @@ import { adminNav } from '@/data/adminNav';
 import { useAdmin } from '@/contexts/AdminContext';
 import { useStore } from '@/contexts/StoreContext';
 import { cn } from '@/lib/utils';
+import { productService } from '@/services/product-service';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import type { Product } from '@/types';
 
 interface Item {
   id: string;
@@ -28,7 +31,27 @@ export function CommandPalette({
   const [active, setActive] = useState(0);
   const router = useRouter();
   const { can } = useAdmin();
-  const { orders, products, customers } = useStore();
+  const { orders, customers } = useStore();
+
+  // Product matches come from the server (title, SKU, brand, category…)
+  const canProducts = can('products');
+  const productTerm = useDebouncedValue(q.trim(), 250);
+  const [productHits, setProductHits] = useState<{ term: string; items: Product[] }>({
+    term: '',
+    items: [],
+  });
+  useEffect(() => {
+    if (!canProducts || !productTerm) return;
+    const controller = new AbortController();
+    productService
+      .listProducts({ search: productTerm, limit: 4 }, false, { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) setProductHits({ term: productTerm, items: res.items });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [canProducts, productTerm]);
+  const products = productHits.term && productHits.term === productTerm ? productHits.items : [];
 
   const items = useMemo<Item[]>(() => {
     const pages: Item[] = adminNav.flatMap((g) =>
@@ -62,8 +85,6 @@ export function CommandPalette({
         : []),
       ...(can('products')
         ? products
-            .filter((p) => p.title.toLowerCase().includes(s))
-            .slice(0, 4)
             .map((p) => ({
               id: p.id,
               label: p.title,

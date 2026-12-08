@@ -7,7 +7,7 @@ import { useStore } from '@/contexts/StoreContext';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 
 export default function CollectionsPage() {
-  const { collections, products, isStoreLoading } = useStore();
+  const { collections, isStoreLoading } = useStore();
 
   if (isStoreLoading) {
     return (
@@ -36,10 +36,8 @@ export default function CollectionsPage() {
       {/* Collections Grid */}
       <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {collections.map((col) => {
-          // Calculate active products count if applicable
-          const count = products.filter((p) =>
-            p.collections?.includes(col.slug)
-          ).length;
+          // Live count from the server (rule collections evaluated there too)
+          const count = col.productCount ?? 0;
 
           return (
             <Link

@@ -9,6 +9,7 @@ import {
 import { cn } from '@/utils/cn';
 
 export type Sort =
+  | 'featured'
   | 'relevance'
   | 'newest'
   | 'price_asc'
@@ -64,6 +65,7 @@ export function ShopToolbar({
           {mode === 'search' && (
             <option value="relevance">Most relevant</option>
           )}
+          <option value="featured">Featured</option>
           <option value="popular">Most popular</option>
           <option value="newest">Newest</option>
           <option value="price_asc">Price: low to high</option>
