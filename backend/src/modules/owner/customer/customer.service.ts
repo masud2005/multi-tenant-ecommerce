@@ -21,11 +21,13 @@ export class CustomerService {
     return tenantId;
   }
 
-  // 1. GET /api/v1/owner/customers (without segment and location filters)
+  // 1. GET /api/v1/owner/customers
+  // Server-side search, status / segment filters, pagination and tab counts.
   async findAll(query?: QueryCustomerDto, tenantId?: string) {
     const resolvedTenantId = this.resolveTenantId(tenantId);
 
-    const where: Prisma.CustomerProfileWhereInput = {
+    // Base scope + search: shared by the list and the status tab counts
+    const base: Prisma.CustomerProfileWhereInput = {
       tenantId: resolvedTenantId,
       deletedAt: null,
     };
@@ -33,7 +35,7 @@ export class CustomerService {
     // Search query across name, email, phone, tags
     if (query?.search && query.search.trim()) {
       const q = query.search.trim();
-      where.OR = [
+      base.OR = [
         { name: { contains: q, mode: 'insensitive' } },
         { email: { contains: q, mode: 'insensitive' } },
         { phone: { contains: q, mode: 'insensitive' } },
@@ -41,8 +43,17 @@ export class CustomerService {
       ];
     }
 
+    if (query?.segment) {
+      base.segment = query.segment;
+    }
+
+    const where: Prisma.CustomerProfileWhereInput = { ...base };
+    if (query?.status === 'active') where.isActive = true;
+    if (query?.status === 'inactive') where.isActive = false;
+
     const page = query?.page && query.page > 0 ? Number(query.page) : 1;
-    const limit = query?.limit && query.limit > 0 ? Number(query.limit) : 50;
+    const limit =
+      query?.limit && query.limit > 0 ? Math.min(Number(query.limit), 100) : 50;
     const skip = (page - 1) * limit;
 
     const allowedSortFields = [
@@ -50,14 +61,13 @@ export class CustomerService {
       'totalSpent',
       'ordersCount',
       'name',
-      'lastLoginAt',
     ];
     const sortBy = allowedSortFields.includes(query?.sortBy || '')
       ? query!.sortBy!
       : 'createdAt';
     const sortOrder = query?.sortOrder === 'asc' ? 'asc' : 'desc';
 
-    const [customers, total] = await Promise.all([
+    const [customers, total, grouped] = await Promise.all([
       this.prisma.customerProfile.findMany({
         where,
         include: {
@@ -85,14 +95,32 @@ export class CustomerService {
             },
           },
         },
-        orderBy: { [sortBy]: sortOrder },
+        orderBy: [{ [sortBy]: sortOrder }, { id: 'asc' }],
         skip,
         take: limit,
       }),
       this.prisma.customerProfile.count({ where }),
+      // Status tab counts: honour search / segment, ignore the status tab
+      this.prisma.customerProfile.groupBy({
+        by: ['isActive'],
+        where: base,
+        _count: { _all: true },
+      }),
     ]);
 
-    const meta = ResponseHelper.buildPaginationMeta(total, page, limit);
+    const statusCounts = { all: 0, active: 0, inactive: 0 };
+    for (const g of grouped) {
+      const n = g._count._all;
+      if (g.isActive) statusCounts.active += n;
+      else statusCounts.inactive += n;
+      statusCounts.all += n;
+    }
+
+    // Extra keys ride along in meta (backward compatible: data stays an array)
+    const meta = {
+      ...ResponseHelper.buildPaginationMeta(total, page, limit),
+      statusCounts,
+    };
     return ResponseHelper.paginated(
       customers,
       meta,

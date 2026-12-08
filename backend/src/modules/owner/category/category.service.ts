@@ -5,6 +5,10 @@ import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
 import {
+  MANUAL_ORDER_BY,
+  computeReorder,
+} from '../../../common/helpers/reorder.helper';
+import {
   ConflictException,
   NotFoundException,
 } from '../../../common/exceptions/business.exception';
@@ -62,10 +66,15 @@ export class CategoryService {
       },
     });
 
-    if (existingSlug) {
+    if (existingSlug && !existingSlug.deletedAt) {
       throw new ConflictException(
         `Category with slug '${slug}' already exists in this store.`,
       );
+    }
+
+    // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+    if (existingSlug?.deletedAt) {
+      await this.purgeCategoryTree(existingSlug.id, tenantId);
     }
 
     let resolvedParentId: string | null = null;
@@ -92,14 +101,18 @@ export class CategoryService {
           tenantId,
           parentId: resolvedParentId,
           name: dto.name,
-          deletedAt: null,
         },
       });
 
-      if (duplicateChild) {
+      if (duplicateChild && !duplicateChild.deletedAt) {
         throw new ConflictException(
           `Subcategory with name '${dto.name}' already exists under this parent category.`,
         );
+      }
+
+      // Legacy soft-deleted subcategory still holds the (parent, name) pair
+      if (duplicateChild?.deletedAt) {
+        await this.purgeCategoryTree(duplicateChild.id, tenantId);
       }
     }
 
@@ -112,6 +125,11 @@ export class CategoryService {
     }
 
     try {
+      // New categories appear at the top of their siblings unless an order is given
+      const order =
+        dto.order ??
+        (await this.topOrderAmongSiblings(tenantId, resolvedParentId));
+
       // Create the category in the database
       const category = await this.prisma.category.create({
         data: {
@@ -127,7 +145,7 @@ export class CategoryService {
           status: dto.status ?? 'published',
           isActive: dto.isActive ?? true,
           showInNav: dto.showInNav ?? true,
-          order: dto.order ?? 0,
+          order,
           parentId: resolvedParentId,
         },
         include: {
@@ -197,14 +215,18 @@ export class CategoryService {
           tenantId: category.tenantId,
           slug,
           id: { not: category.id },
-          deletedAt: null,
         },
       });
 
-      if (existingSlug) {
+      if (existingSlug && !existingSlug.deletedAt) {
         throw new ConflictException(
           `Category with slug '${slug}' already exists in this store.`,
         );
+      }
+
+      // Legacy soft-deleted row still holds the slug: purge it so the slug is free again
+      if (existingSlug?.deletedAt) {
+        await this.purgeCategoryTree(existingSlug.id, category.tenantId);
       }
     }
 
@@ -244,6 +266,19 @@ export class CategoryService {
 
     const oldImage = category.image;
 
+    // Moving to a different parent: place it at the top of its new siblings
+    let order: number | undefined = dto.order;
+    if (
+      order === undefined &&
+      resolvedParentId !== undefined &&
+      resolvedParentId !== category.parentId
+    ) {
+      order = await this.topOrderAmongSiblings(
+        category.tenantId,
+        resolvedParentId,
+      );
+    }
+
     try {
       // Update in database
       const updatedCategory = await this.prisma.category.update({
@@ -265,7 +300,7 @@ export class CategoryService {
           status: dto.status !== undefined ? dto.status : undefined,
           isActive: dto.isActive !== undefined ? dto.isActive : undefined,
           showInNav: dto.showInNav !== undefined ? dto.showInNav : undefined,
-          order: dto.order !== undefined ? dto.order : undefined,
+          order,
           parentId:
             resolvedParentId !== undefined ? resolvedParentId : undefined,
         },
@@ -356,17 +391,46 @@ export class CategoryService {
               select: { products: true },
             },
           },
-          orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
+          orderBy: MANUAL_ORDER_BY,
         },
         _count: {
           select: { products: true, children: true },
         },
       },
-      orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
+      orderBy: MANUAL_ORDER_BY,
     });
 
+    // Live product counts: main category by categoryId, subcategory by subcategoryId
+    const productWhere = {
+      tenantId: targetTenantId,
+      deletedAt: null,
+      ...(storefront ? { status: 'PUBLISHED' as const } : {}),
+    };
+    const [byCategory, bySubcategory] = await Promise.all([
+      this.prisma.product.groupBy({
+        by: ['categoryId'],
+        where: productWhere,
+        _count: { _all: true },
+      }),
+      this.prisma.product.groupBy({
+        by: ['subcategoryId'],
+        where: { ...productWhere, subcategoryId: { not: null } },
+        _count: { _all: true },
+      }),
+    ]);
+    const mainCounts = new Map(byCategory.map((r) => [r.categoryId, r._count._all]));
+    const subCounts = new Map(
+      bySubcategory.map((r) => [r.subcategoryId as string, r._count._all]),
+    );
+    const countFor = (c: { id: string; parentId: string | null }) =>
+      c.parentId ? (subCounts.get(c.id) ?? 0) : (mainCounts.get(c.id) ?? 0);
+
     return ResponseHelper.success(
-      categories,
+      categories.map((c) => ({
+        ...c,
+        productCount: countFor(c),
+        children: c.children.map((ch) => ({ ...ch, productCount: countFor(ch) })),
+      })),
       'Categories retrieved successfully',
     );
   }
@@ -403,7 +467,7 @@ export class CategoryService {
         },
         children: {
           where: { deletedAt: null, ...(storefront ? { isActive: true } : {}) },
-          orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
+          orderBy: MANUAL_ORDER_BY,
         },
         _count: {
           select: { products: true, children: true },
@@ -421,7 +485,7 @@ export class CategoryService {
     );
   }
 
-  // Delete a category (soft delete, cascade to child categories) and cleanup image
+  // Permanently delete a category together with all of its subcategories and images
   async remove(idOrSlug: string, tenantId?: string) {
     if (!tenantId) {
       throw new ConflictException(
@@ -435,39 +499,171 @@ export class CategoryService {
         tenantId,
         deletedAt: null,
       },
-      include: {
-        children: {
-          where: { deletedAt: null },
-        },
-      },
+      select: { id: true, name: true },
     });
 
     if (!category) {
       throw new NotFoundException('Category');
     }
 
-    const now = new Date();
+    await this.purgeCategoryTree(category.id, tenantId, category.name);
+
+    return ResponseHelper.success(
+      null,
+      'Category permanently deleted successfully',
+    );
+  }
+
+  /**
+   * Persist a drag & drop order. All ids must be siblings (same parent):
+   * top-level categories are ordered among themselves, subcategories within
+   * their own parent.
+   */
+  async reorder(ids: string[], tenantId?: string) {
+    if (!tenantId) {
+      throw new ConflictException(
+        'Tenant could not be resolved from authenticated user token.',
+      );
+    }
+
+    const requested = await this.prisma.category.findMany({
+      where: {
+        tenantId,
+        deletedAt: null,
+        OR: [{ id: { in: ids } }, { slug: { in: ids } }],
+      },
+      select: { parentId: true },
+    });
+
+    if (requested.length === 0) {
+      throw new NotFoundException('Category');
+    }
+
+    const parentIds = new Set(requested.map((c) => c.parentId ?? null));
+    if (parentIds.size > 1) {
+      throw new ConflictException(
+        'Categories can only be reordered among siblings of the same parent.',
+      );
+    }
+    const parentId = requested[0].parentId ?? null;
+
+    const scope = await this.prisma.category.findMany({
+      where: { tenantId, deletedAt: null, parentId },
+      select: { id: true, slug: true, order: true },
+      orderBy: MANUAL_ORDER_BY,
+    });
+
+    const updates = computeReorder(scope, ids, 'categories');
+    if (updates.length > 0) {
+      await this.prisma.$transaction(
+        updates.map((u) =>
+          this.prisma.category.update({
+            where: { id: u.id },
+            data: { order: u.order },
+          }),
+        ),
+      );
+    }
+
+    return ResponseHelper.success(
+      { updated: updates.length },
+      'Category order saved successfully',
+    );
+  }
+
+  // Order value that puts a category at the top of its siblings
+  private async topOrderAmongSiblings(
+    tenantId: string,
+    parentId: string | null,
+  ): Promise<number> {
+    const top = await this.prisma.category.aggregate({
+      where: { tenantId, parentId, deletedAt: null },
+      _min: { order: true },
+    });
+    return (top._min.order ?? 0) - 1;
+  }
+
+  // Collect the ids of a category and every descendant category
+  private async collectCategoryTreeIds(
+    rootId: string,
+    tenantId: string,
+  ): Promise<string[]> {
+    const ids: string[] = [rootId];
+    let frontier: string[] = [rootId];
+
+    while (frontier.length > 0) {
+      const children = await this.prisma.category.findMany({
+        where: { tenantId, parentId: { in: frontier } },
+        select: { id: true },
+      });
+      frontier = children.map((c) => c.id).filter((id) => !ids.includes(id));
+      ids.push(...frontier);
+    }
+
+    return ids;
+  }
+
+  /**
+   * Hard delete a category tree (the category + all descendants).
+   * - Blocks if any live product still uses the category as its main category
+   *   (Product.categoryId is a required FK with onDelete: Restrict).
+   * - Purges previously soft-deleted products that still reference the tree,
+   *   otherwise they would block the delete via the same FK.
+   * - Products only using it as a subcategory are kept (subcategoryId -> NULL).
+   * - Removes category images from storage after the DB commit succeeds.
+   */
+  private async purgeCategoryTree(
+    rootId: string,
+    tenantId: string,
+    displayName?: string,
+  ) {
+    const ids = await this.collectCategoryTreeIds(rootId, tenantId);
+
+    const liveProductCount = await this.prisma.product.count({
+      where: { tenantId, deletedAt: null, categoryId: { in: ids } },
+    });
+
+    if (liveProductCount > 0) {
+      const label = displayName ? `'${displayName}'` : 'this category';
+      throw new ConflictException(
+        `Cannot delete ${label}: ${liveProductCount} product${
+          liveProductCount === 1 ? ' is' : 's are'
+        } still assigned to it. Move or delete ${
+          liveProductCount === 1 ? 'that product' : 'those products'
+        } first.`,
+      );
+    }
+
+    const images = await this.prisma.category.findMany({
+      where: { id: { in: ids }, image: { not: null } },
+      select: { image: true },
+    });
+
     await this.prisma.$transaction([
-      // Soft delete child categories (subcategories)
-      this.prisma.category.updateMany({
+      // Purge already soft-deleted products still pointing at this tree
+      this.prisma.product.deleteMany({
         where: {
-          parentId: category.id,
-          deletedAt: null,
+          tenantId,
+          deletedAt: { not: null },
+          categoryId: { in: ids },
         },
-        data: { deletedAt: now },
       }),
-      // Soft delete category itself
-      this.prisma.category.update({
-        where: { id: category.id },
-        data: { deletedAt: now },
+      // Children are cascaded by the self-relation, but delete explicitly for clarity
+      this.prisma.category.deleteMany({
+        where: { tenantId, id: { in: ids } },
       }),
     ]);
 
-    // Cleanup image from storage if exists
-    if (category.image) {
-      await this.storageService.deleteFile(category.image).catch(() => {});
+    const urls = images
+      .map((c) => c.image)
+      .filter((url): url is string => Boolean(url));
+    if (urls.length > 0) {
+      await this.storageService.deleteFiles(urls).catch((err) => {
+        this.logger.warn(
+          `Failed to delete category images from storage: ${urls.join(', ')}`,
+          err,
+        );
+      });
     }
-
-    return ResponseHelper.success(null, 'Category deleted successfully');
   }
 }

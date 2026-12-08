@@ -14,9 +14,11 @@ interface BrandRowProps {
   products: Product[];
   onEdit?: (brand: BrandItem) => void;
   onDelete?: (brand: BrandItem) => void;
+  /** Drag handle from SortableItem (null when manual sorting is off). */
+  dragHandle?: React.ReactNode;
 }
 
-export function BrandRow({ brand, products, onEdit, onDelete }: BrandRowProps) {
+export function BrandRow({ brand, products, onEdit, onDelete, dragHandle }: BrandRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -48,9 +50,10 @@ export function BrandRow({ brand, products, onEdit, onDelete }: BrandRowProps) {
   );
 
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4.5 transition-colors hover:bg-subtle/25">
+    <div className="flex flex-wrap items-center justify-between gap-3 bg-surface px-4 py-3 sm:px-6 sm:py-4.5 transition-colors hover:bg-subtle/25">
       {/* Left: Avatar + Title & Description */}
       <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
+        {dragHandle && <div className="-ml-2 sm:-ml-3">{dragHandle}</div>}
         <div className="flex h-11 w-11 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-xl border border-line bg-subtle/80 font-display text-base font-semibold text-ink shadow-2xs overflow-hidden">
           {brand.logo ? (
             // eslint-disable-next-line @next/next/no-img-element
@@ -144,7 +147,7 @@ export function BrandRow({ brand, products, onEdit, onDelete }: BrandRowProps) {
           )}
         </div>
       </div>
-    </li>
+    </div>
   );
 }
 

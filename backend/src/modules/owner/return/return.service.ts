@@ -43,10 +43,55 @@ export class ReturnService {
   async findAll(query: QueryReturnDto, tenantId?: string) {
     const targetTenantId = await this.resolveTenantId(tenantId);
 
-    const where: Prisma.ReturnRequestWhereInput = {
+    const closedStatuses = [
+      ReturnStatus.REFUNDED,
+      ReturnStatus.EXCHANGED,
+      ReturnStatus.REJECTED,
+    ];
+    const inProgressStatuses = [
+      ReturnStatus.APPROVED,
+      ReturnStatus.IN_TRANSIT,
+      ReturnStatus.RECEIVED,
+    ];
+
+    // Every filter except the tab/status one: the tab counters use this
+    const baseWhere: Prisma.ReturnRequestWhereInput = {
       tenantId: targetTenantId,
       deletedAt: null,
     };
+
+    // Resolution Filter
+    if (query.resolution) {
+      baseWhere.resolution = query.resolution;
+    }
+
+    // Keyword Search across Customer Name, Return Reason, ID, or Order Number
+    if (query.search?.trim()) {
+      const s = query.search.trim();
+      baseWhere.OR = [
+        { customerName: { contains: s, mode: 'insensitive' as const } },
+        { reason: { contains: s, mode: 'insensitive' as const } },
+        { id: { contains: s, mode: 'insensitive' as const } },
+        { order: { number: { contains: s, mode: 'insensitive' as const } } },
+      ];
+    }
+
+    // Date Range Filtering
+    if (query.startDate || query.endDate) {
+      const createdAt: Prisma.DateTimeFilter = {};
+      if (query.startDate) {
+        const start = new Date(query.startDate);
+        if (!Number.isNaN(start.getTime())) createdAt.gte = start;
+      }
+      if (query.endDate) {
+        const end = new Date(query.endDate);
+        if (!Number.isNaN(end.getTime())) {
+          end.setHours(23, 59, 59, 999);
+          createdAt.lte = end;
+        }
+      }
+      if (createdAt.gte || createdAt.lte) baseWhere.createdAt = createdAt;
+    }
 
     // Tab and Status Filtering
     const normalizedTab = query.tab
@@ -54,73 +99,24 @@ export class ReturnService {
       .trim()
       .replace(/[\s-]+/g, '_');
 
+    const where: Prisma.ReturnRequestWhereInput = { ...baseWhere };
     if (normalizedTab === 'open') {
-      where.status = {
-        notIn: [
-          ReturnStatus.REFUNDED,
-          ReturnStatus.EXCHANGED,
-          ReturnStatus.REJECTED,
-        ],
-      };
+      where.status = { notIn: closedStatuses };
     } else if (
       normalizedTab === 'awaiting_review' ||
+      normalizedTab === 'awaitingreview' ||
       normalizedTab === 'requested'
     ) {
       where.status = ReturnStatus.REQUESTED;
-    } else if (normalizedTab === 'in_progress') {
-      where.status = {
-        in: [
-          ReturnStatus.APPROVED,
-          ReturnStatus.IN_TRANSIT,
-          ReturnStatus.RECEIVED,
-        ],
-      };
+    } else if (
+      normalizedTab === 'in_progress' ||
+      normalizedTab === 'inprogress'
+    ) {
+      where.status = { in: inProgressStatuses };
     } else if (normalizedTab === 'closed') {
-      where.status = {
-        in: [
-          ReturnStatus.REFUNDED,
-          ReturnStatus.EXCHANGED,
-          ReturnStatus.REJECTED,
-        ],
-      };
+      where.status = { in: closedStatuses };
     } else if (query.status) {
       where.status = query.status;
-    }
-
-    // Resolution Filter
-    if (query.resolution) {
-      where.resolution = query.resolution;
-    }
-
-    // Keyword Search across Customer Name, Return Reason, ID, or Order Number
-    if (query.search?.trim()) {
-      const s = query.search.trim();
-      const searchConditions = [
-        { customerName: { contains: s, mode: 'insensitive' as const } },
-        { reason: { contains: s, mode: 'insensitive' as const } },
-        { id: { contains: s, mode: 'insensitive' as const } },
-        { order: { number: { contains: s, mode: 'insensitive' as const } } },
-      ];
-
-      if (where.OR) {
-        where.AND = [{ OR: where.OR }, { OR: searchConditions }];
-        delete where.OR;
-      } else {
-        where.OR = searchConditions;
-      }
-    }
-
-    // Date Range Filtering
-    if (query.startDate || query.endDate) {
-      where.createdAt = {};
-      if (query.startDate) {
-        where.createdAt.gte = new Date(query.startDate);
-      }
-      if (query.endDate) {
-        const end = new Date(query.endDate);
-        end.setHours(23, 59, 59, 999);
-        where.createdAt.lte = end;
-      }
     }
 
     // Pagination
@@ -130,18 +126,14 @@ export class ReturnService {
 
     const sortBy = query.sortBy || 'createdAt';
     const sortOrder = query.sortOrder || 'desc';
-    const orderBy = { [sortBy]: sortOrder };
+    // id tiebreaker keeps paging deterministic when sort values collide
+    const orderBy: Prisma.ReturnRequestOrderByWithRelationInput[] = [
+      { [sortBy]: sortOrder },
+      { id: sortOrder },
+    ];
 
     // Parallel execution for data fetch, total count, and tab metrics
-    const [
-      returns,
-      total,
-      allCount,
-      openCount,
-      awaitingReviewCount,
-      inProgressCount,
-      closedCount,
-    ] = await Promise.all([
+    const [returns, total, statusGroups] = await Promise.all([
       this.prisma.returnRequest.findMany({
         where,
         include: {
@@ -169,76 +161,45 @@ export class ReturnService {
         take: limit,
       }),
       this.prisma.returnRequest.count({ where }),
-      this.prisma.returnRequest.count({
-        where: { tenantId: targetTenantId, deletedAt: null },
-      }),
-      this.prisma.returnRequest.count({
-        where: {
-          tenantId: targetTenantId,
-          deletedAt: null,
-          status: {
-            notIn: [
-              ReturnStatus.REFUNDED,
-              ReturnStatus.EXCHANGED,
-              ReturnStatus.REJECTED,
-            ],
-          },
-        },
-      }),
-      this.prisma.returnRequest.count({
-        where: {
-          tenantId: targetTenantId,
-          deletedAt: null,
-          status: ReturnStatus.REQUESTED,
-        },
-      }),
-      this.prisma.returnRequest.count({
-        where: {
-          tenantId: targetTenantId,
-          deletedAt: null,
-          status: {
-            in: [
-              ReturnStatus.APPROVED,
-              ReturnStatus.IN_TRANSIT,
-              ReturnStatus.RECEIVED,
-            ],
-          },
-        },
-      }),
-      this.prisma.returnRequest.count({
-        where: {
-          tenantId: targetTenantId,
-          deletedAt: null,
-          status: {
-            in: [
-              ReturnStatus.REFUNDED,
-              ReturnStatus.EXCHANGED,
-              ReturnStatus.REJECTED,
-            ],
-          },
-        },
+      // Tab counters: ignore the tab/status filter, honor search and others
+      this.prisma.returnRequest.groupBy({
+        by: ['status'],
+        where: baseWhere,
+        _count: { _all: true },
       }),
     ]);
 
-    return ResponseHelper.success(
-      {
-        returns,
-        pagination: {
-          total,
-          page,
-          limit,
-          totalPages: Math.ceil(total / limit) || 1,
-        },
-        counts: {
-          all: allCount,
-          open: openCount,
-          awaitingReview: awaitingReviewCount,
-          inProgress: inProgressCount,
-          closed: closedCount,
-        },
-      },
-      'Store return requests retrieved successfully',
+    const byStatus = new Map<ReturnStatus, number>(
+      statusGroups.map((g) => [g.status, g._count._all]),
     );
+    const sum = (statuses: ReturnStatus[]) =>
+      statuses.reduce((acc, s) => acc + (byStatus.get(s) ?? 0), 0);
+    const all = sum(Object.values(ReturnStatus));
+    const closed = sum(closedStatuses);
+    const counts = {
+      all,
+      open: all - closed,
+      awaitingReview: byStatus.get(ReturnStatus.REQUESTED) ?? 0,
+      inProgress: sum(inProgressStatuses),
+      closed,
+    };
+
+    const meta = ResponseHelper.buildPaginationMeta(total, page, limit);
+
+    return {
+      ...ResponseHelper.success(
+        {
+          returns,
+          pagination: {
+            ...meta,
+            totalPages: meta.totalPages || 1,
+          },
+          counts,
+        },
+        'Store return requests retrieved successfully',
+      ),
+      meta: { ...meta, counts },
+    };
   }
 
   // GET /api/v1/owner/returns/:id - Retrieve detailed return request with photos, items, inspection note, and timeline

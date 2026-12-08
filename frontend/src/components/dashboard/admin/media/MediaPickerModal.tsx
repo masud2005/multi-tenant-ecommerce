@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Image as ImageIcon,
@@ -13,7 +13,10 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/button';
 import { mediaService, type MediaAsset } from '@/services/media-service';
 import { BulkMediaUploadModal } from './BulkMediaUploadModal';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { cn } from '@/utils/cn';
+
+const PICKER_PAGE_SIZE = 40;
 
 interface MediaPickerModalProps {
   open: boolean;
@@ -34,28 +37,71 @@ export function MediaPickerModal({
 }: MediaPickerModalProps) {
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [search, setSearch] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [loadedPage, setLoadedPage] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [total, setTotal] = useState<number | null>(null);
+  const debouncedSearch = useDebouncedValue(search.trim(), 350);
 
-  const loadAssets = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      const res = await mediaService.getMedia({
-        search: search.trim() || undefined,
-        limit: 60,
-      });
-      setAssets(res?.data?.assets || []);
-    } catch {
-      setAssets([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [search]);
+  // Search runs on the server; pages are appended with "Load more"
+  const requestId = useRef(0);
+  const fetchPage = useCallback(
+    async (pageToLoad: number) => {
+      const id = ++requestId.current;
+      if (pageToLoad === 1) setIsLoading(true);
+      else setIsLoadingMore(true);
+      try {
+        const res = await mediaService.getMedia({
+          search: debouncedSearch || undefined,
+          page: pageToLoad,
+          limit: PICKER_PAGE_SIZE,
+        });
+        if (id !== requestId.current) return; // a newer request is in flight
+        const pageAssets = res?.data?.assets || [];
+        const pagination = res?.data?.pagination;
+        setAssets((prev) => {
+          if (pageToLoad === 1) return pageAssets;
+          const seen = new Set(prev.map((a) => a.id));
+          return [...prev, ...pageAssets.filter((a) => !seen.has(a.id))];
+        });
+        setLoadedPage(pageToLoad);
+        setTotal(pagination?.total ?? null);
+        setHasMore(
+          pagination
+            ? (pagination.hasNextPage ?? pagination.page < pagination.totalPages)
+            : false,
+        );
+      } catch {
+        if (id !== requestId.current) return;
+        if (pageToLoad === 1) {
+          setAssets([]);
+          setHasMore(false);
+          setTotal(null);
+        }
+      } finally {
+        if (id === requestId.current) {
+          setIsLoading(false);
+          setIsLoadingMore(false);
+        }
+      }
+    },
+    [debouncedSearch],
+  );
+
+  const loadAssets = useCallback(() => fetchPage(1), [fetchPage]);
+
+  // Clear the selection each time the picker opens (not on every search)
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open) setPicked([]);
+  }
 
   useEffect(() => {
     if (!open) return;
-    setPicked([]);
     void loadAssets();
   }, [open, loadAssets]);
 
@@ -98,7 +144,7 @@ export function MediaPickerModal({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search media by filename..."
+                placeholder="Search media by filename or alt text..."
                 className="h-9 w-full rounded-md border border-line bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-ink-muted focus:border-clay focus:outline-none"
               />
             </div>
@@ -196,6 +242,26 @@ export function MediaPickerModal({
                   </li>
                 );
               })}
+              {hasMore && (
+                <li className="col-span-full flex flex-col items-center gap-1 py-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void fetchPage(loadedPage + 1)}
+                    disabled={isLoadingMore || isLoading}
+                    className="cursor-pointer"
+                  >
+                    {isLoadingMore && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+                    Load more
+                  </Button>
+                  {total !== null && (
+                    <span className="text-[11px] text-ink-muted">
+                      Showing {assets.length} of {total}
+                    </span>
+                  )}
+                </li>
+              )}
             </ul>
           )}
 

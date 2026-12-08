@@ -11,15 +11,17 @@ import {
   CheckCircle2,
   Package,
   TrendingUp,
-  AlertTriangle,
   Loader2,
 } from 'lucide-react';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { Panel } from '@/components/dashboard/shared/Panel';
 import { Button } from '@/components/ui/button';
-import { Modal } from '@/components/ui/Modal';
+import { ConfirmDeleteDialog } from '@/components/ui/ConfirmDeleteDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { BrandRow, type BrandItem } from './BrandRow';
+import { SortableList, SortableItem } from '@/components/dashboard/shared/SortableList';
+import { useReorderSaver } from '@/hooks/useReorderSaver';
+import { applySubsetOrder } from '@/lib/reorder';
 import { CreateBrandModal } from './CreateBrandModal';
 import { brandService } from '@/services/brand-service';
 import { formatBDT } from '@/utils/format';
@@ -33,6 +35,8 @@ interface BrandsManagerProps {
 
 type FilterTab = 'all' | 'active' | 'inactive';
 type SortOption = 'default' | 'name-asc' | 'products-desc';
+
+const brandKey = (b: BrandItem) => b.id || b.slug;
 
 export function BrandsManager({
   initialBrands,
@@ -79,6 +83,18 @@ export function BrandsManager({
   useEffect(() => {
     fetchBrands();
   }, [fetchBrands]);
+
+  // Drag & drop ordering (only while the manual order is shown)
+  const canReorder = sortBy === 'default';
+  const { saveOrder, isSaving: isSavingOrder } = useReorderSaver({
+    save: brandService.reorderBrands,
+    onError: fetchBrands,
+    label: 'Brand',
+  });
+  const handleReorder = (orderedIds: string[]) => {
+    setBrandList((prev) => applySubsetOrder(prev, orderedIds, brandKey));
+    saveOrder(orderedIds);
+  };
 
   // Open Create
   const handleOpenCreate = () => {
@@ -346,7 +362,7 @@ export function BrandsManager({
             onChange={(e) => setSortBy(e.target.value as SortOption)}
             className="h-8.5 rounded-lg border border-line bg-canvas/60 px-2.5 text-xs text-ink focus:border-clay focus:outline-none cursor-pointer"
           >
-            <option value="default">Sort: Default</option>
+            <option value="default">Sort: Manual order</option>
             <option value="name-asc">Sort: Name (A-Z)</option>
             <option value="products-desc">Sort: Most products</option>
           </select>
@@ -397,19 +413,33 @@ export function BrandsManager({
       ) : (
         <Panel
           title="All brands"
-          description="Curated labels and partners featured in your storefront catalog."
+          description={
+            canReorder
+              ? `Drag the handle to set the order brands appear in on your storefront.${isSavingOrder ? ' Saving…' : ''}`
+              : 'Switch the sort to "Manual order" to rearrange brands by drag & drop.'
+          }
           flush
         >
           <ul className="divide-y divide-line">
-            {filteredBrands.map((brand) => (
-              <BrandRow
-                key={brand.slug}
-                brand={brand}
-                products={products}
-                onEdit={handleOpenEdit}
-                onDelete={setDeletingBrand}
-              />
-            ))}
+            <SortableList
+              ids={filteredBrands.map(brandKey)}
+              onReorder={handleReorder}
+              disabled={!canReorder}
+            >
+              {filteredBrands.map((brand) => (
+                <SortableItem key={brandKey(brand)} id={brandKey(brand)} label={brand.name}>
+                  {({ handle }) => (
+                    <BrandRow
+                      brand={brand}
+                      products={products}
+                      onEdit={handleOpenEdit}
+                      onDelete={setDeletingBrand}
+                      dragHandle={handle}
+                    />
+                  )}
+                </SortableItem>
+              ))}
+            </SortableList>
           </ul>
         </Panel>
       )}
@@ -425,49 +455,16 @@ export function BrandsManager({
         onSaveBrand={handleSaveBrand}
       />
 
-      {/* Delete Confirmation Modal */}
-      <Modal
+      {/* Permanent Delete Confirmation */}
+      <ConfirmDeleteDialog
         open={Boolean(deletingBrand)}
         onClose={() => setDeletingBrand(null)}
-        size="sm"
-        title="Delete brand?"
-        footer={
-          <>
-            <Button
-              variant="ghost"
-              onClick={() => setDeletingBrand(null)}
-              type="button"
-              disabled={isDeleting}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              onClick={handleConfirmDelete}
-              type="button"
-              loading={isDeleting}
-            >
-              Delete brand
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3 pt-1">
-          <div className="flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-ink">
-            <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
-            <p>
-              Are you sure you want to delete{' '}
-              <strong className="font-semibold text-ink">
-                &ldquo;{deletingBrand?.name}&rdquo;
-              </strong>
-              ? This brand will be removed from your active partner list.
-            </p>
-          </div>
-          <p className="text-xs text-ink-muted">
-            Existing products assigned to this brand will not be deleted.
-          </p>
-        </div>
-      </Modal>
+        onConfirm={handleConfirmDelete}
+        loading={isDeleting}
+        entityLabel="brand"
+        entityName={deletingBrand?.name}
+        consequences={['Products assigned to this brand are kept, but will no longer have a brand.']}
+      />
     </div>
   );
 }

@@ -50,4 +50,6 @@ export interface CategoryResponseData {
     slug: string;
   } | null;
   children?: CategoryResponseData[];
+  /** Live number of (non-deleted) products: main category by categoryId, subcategory by subcategoryId */
+  productCount?: number;
 }

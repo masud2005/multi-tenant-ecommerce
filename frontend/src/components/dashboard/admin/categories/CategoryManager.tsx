@@ -8,8 +8,9 @@ import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { Button } from '@/components/ui/button';
 import { CategoryTree } from './CategoryTree';
 import { CategoryDetailPanel } from './CategoryDetailPanel';
-import { productService } from '@/services/product-service';
 import { categoryService } from '@/services/category-service';
+import { useReorderSaver } from '@/hooks/useReorderSaver';
+import { applySubsetOrder } from '@/lib/reorder';
 import type { CategoryItemData } from '@/types/commerce';
 import type { Product } from '@/types/product';
 
@@ -21,26 +22,23 @@ interface CategoryManagerProps {
 export function CategoryManager({ initialCategories = [], products = [] }: CategoryManagerProps) {
   const store = useStore();
   const [categoriesFromDb, setCategoriesFromDb] = useState<CategoryItemData[] | null>(null);
-  const [liveProducts, setLiveProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const fetchCategories = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [res, prodRes] = await Promise.allSettled([
-        categoryService.getCategories(),
-        productService.getProducts(),
-      ]);
+      const [res] = await Promise.allSettled([categoryService.getCategories()]);
 
       if (res.status === 'fulfilled' && res.value?.data && Array.isArray(res.value.data)) {
         // Map backend categories (top-level categories with subcategories from children)
         const topLevel = res.value.data.filter((c) => !c.parentId);
         const mapped: CategoryItemData[] = (topLevel.length > 0 ? topLevel : res.value.data).map((c) => {
-          const subs: string[] = Array.isArray(c.children) && c.children.length > 0
-            ? c.children.map((ch) => ch.name)
-            : res.value.data
-                .filter((other) => other.parentId === c.id)
-                .map((other) => other.name);
+          // Backend returns children in their manual (drag & drop) order
+          const children = Array.isArray(c.children) && c.children.length > 0
+            ? c.children
+            : res.value.data.filter((other) => other.parentId === c.id);
+          const subs: string[] = children.map((ch) => ch.name);
+          const subKeys: string[] = children.map((ch) => ch.slug || ch.id);
 
           return {
             key: c.slug || c.id,
@@ -48,6 +46,11 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
             image: c.image || '',
             blurb: c.description || '',
             subcategories: subs,
+            subcategoryKeys: subKeys,
+            productCount: c.productCount ?? 0,
+            subcategoryCounts: Object.fromEntries(
+              children.map((ch) => [ch.name.toLowerCase(), ch.productCount ?? 0]),
+            ),
             parentKey: c.parentId || undefined,
             status: c.status === 'draft' || c.status === 'hidden' || c.status === 'published'
               ? c.status
@@ -60,9 +63,6 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
         setCategoriesFromDb([]);
       }
 
-      if (prodRes.status === 'fulfilled' && Array.isArray(prodRes.value)) {
-        setLiveProducts(prodRes.value);
-      }
     } catch (err) {
       console.error('Failed to fetch categories from DB:', err);
       setCategoriesFromDb([]);
@@ -89,10 +89,9 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
   }, [categoriesFromDb, store?.categories, initialCategories]);
 
   const productsList = useMemo(() => {
-    if (liveProducts.length > 0) return liveProducts;
     if (store?.products && store.products.length > 0) return store.products;
     return products;
-  }, [liveProducts, store?.products, products]);
+  }, [store?.products, products]);
 
   const [openKeys, setOpenKeys] = useState<string[]>([]);
   const [activeKey, setActiveKey] = useState<string>('');
@@ -137,6 +136,14 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
   }, [activeCategory, activeSubcategory]);
 
   const getProductCount = (categoryKey: string, subcategory?: string) => {
+    // Database categories carry live counts from the backend
+    const fromDb = categoriesFromDb?.find((c) => c.key === categoryKey);
+    if (fromDb && fromDb.productCount !== undefined) {
+      if (!subcategory) return fromDb.productCount;
+      return fromDb.subcategoryCounts?.[subcategory.toLowerCase()] ?? 0;
+    }
+
+    // Fallback (no database categories): count the store's local products
     const catNorm = categoryKey.toLowerCase();
     const matchedCategory = categoriesList.find((c) => c.key === categoryKey);
     const catNameNorm = matchedCategory?.name.toLowerCase();
@@ -148,6 +155,45 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
       if (!subcategory) return true;
       return (p.subcategory || '').toLowerCase() === subcategory.toLowerCase();
     }).length;
+  };
+
+  // Drag & drop ordering. Only for data loaded from the database.
+  const canReorder = categoriesFromDb !== null && categoriesFromDb.length > 0;
+  const { saveOrder, isSaving: isSavingOrder } = useReorderSaver({
+    save: categoryService.reorderCategories,
+    onError: fetchCategories,
+    label: 'Category',
+  });
+
+  const handleReorderCategories = (orderedKeys: string[]) => {
+    setCategoriesFromDb((prev) =>
+      prev ? applySubsetOrder(prev, orderedKeys, (c) => c.key) : prev
+    );
+    saveOrder(orderedKeys);
+  };
+
+  const handleReorderSubcategories = (parentKey: string, orderedNames: string[]) => {
+    const parent = categoriesFromDb?.find((c) => c.key === parentKey);
+    if (!parent) return;
+    const keyByName = new Map(
+      parent.subcategories.map((name, i) => [name, parent.subcategoryKeys?.[i] ?? name])
+    );
+    const orderedKeys = orderedNames.map((name) => keyByName.get(name) ?? name);
+
+    setCategoriesFromDb((prev) =>
+      prev
+        ? prev.map((c) =>
+            c.key === parentKey
+              ? {
+                  ...c,
+                  subcategories: orderedNames,
+                  subcategoryKeys: orderedKeys,
+                }
+              : c
+          )
+        : prev
+    );
+    saveOrder(orderedKeys);
   };
 
   const handleToggleKey = (key: string) => {
@@ -260,6 +306,10 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
                 onToggleKey={handleToggleKey}
                 getProductCount={getProductCount}
                 className="h-full lg:min-h-[520px]"
+                reorderable={canReorder}
+                isSavingOrder={isSavingOrder}
+                onReorderCategories={handleReorderCategories}
+                onReorderSubcategories={handleReorderSubcategories}
               />
             </div>
 
@@ -283,7 +333,6 @@ export function CategoryManager({ initialCategories = [], products = [] }: Categ
                 onSelectSubcategory={setActiveSubcategory}
                 onSelectCategory={handleSelectCategory}
                 allCategories={categoriesList}
-                products={productsList}
                 productCount={getProductCount(
                   activeCategory.key,
                   activeSubcategory || undefined

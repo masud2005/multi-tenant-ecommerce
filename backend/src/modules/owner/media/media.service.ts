@@ -23,20 +23,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/gif',
 ]);
 
-function parseSizeToKb(sizeStr: string | null | undefined): number {
-  if (!sizeStr) return 0;
-  const match = sizeStr.trim().match(/^([\d.]+)\s*(B|KB|MB|GB)$/i);
-  if (!match) return 0;
-  const val = Number(match[1]);
-  if (!Number.isFinite(val)) return 0;
-  const unit = match[2].toUpperCase();
-  if (unit === 'B') return val / 1024;
-  if (unit === 'KB') return val;
-  if (unit === 'MB') return val * 1024;
-  if (unit === 'GB') return val * 1024 * 1024;
-  return 0;
-}
-
 function formatStorageKb(totalKb: number): string {
   if (totalKb >= 1024 * 1024)
     return `${(totalKb / (1024 * 1024)).toFixed(2)} GB`;
@@ -75,26 +61,36 @@ export class MediaService {
       tenantId: targetTenantId,
     };
 
+    const and: Prisma.MediaAssetWhereInput[] = [];
+
     if (query.filter === 'noalt') {
-      where.OR = [{ alt: null }, { alt: '' }];
+      and.push({ OR: [{ alt: null }, { alt: '' }] });
     } else if (query.filter === 'unused') {
       where.usedIn = 0;
     }
 
     if (query.search?.trim()) {
       const s = query.search.trim();
-      where.name = { contains: s, mode: 'insensitive' };
+      and.push({
+        OR: [
+          { name: { contains: s, mode: 'insensitive' } },
+          { alt: { contains: s, mode: 'insensitive' } },
+        ],
+      });
     }
 
+    if (and.length) where.AND = and;
+
     const page = query.page && query.page > 0 ? query.page : 1;
-    const limit = query.limit && query.limit > 0 ? query.limit : 30;
+    const limit =
+      query.limit && query.limit > 0 ? Math.min(query.limit, 100) : 30;
     const skip = (page - 1) * limit;
 
-    const [assets, total, allCount, noAltCount, unusedCount, allSizes] =
+    const [assets, total, allCount, noAltCount, unusedCount, totalKb] =
       await Promise.all([
         this.prisma.mediaAsset.findMany({
           where,
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           skip,
           take: limit,
         }),
@@ -112,44 +108,74 @@ export class MediaService {
             usedIn: 0,
           },
         }),
-        this.prisma.mediaAsset.findMany({
-          where: { tenantId: targetTenantId },
-          select: { size: true },
-        }),
+        this.sumStorageKb(targetTenantId),
       ]);
 
-    const totalKb = allSizes.reduce(
-      (sum, item) => sum + parseSizeToKb(item.size),
-      0,
-    );
     const limitKb = 10 * 1024 * 1024; // 10 GB
     const storagePercent = Math.min(100, Math.round((totalKb / limitKb) * 100));
+    const meta = ResponseHelper.buildPaginationMeta(total, page, limit);
 
-    return ResponseHelper.success(
-      {
-        assets,
-        pagination: {
-          total,
-          page,
-          limit,
-          totalPages: Math.ceil(total / limit),
+    // `data` keeps its { assets, pagination, counts, metrics } shape for existing
+    // callers; the standard pagination meta is also sent alongside it.
+    return {
+      ...ResponseHelper.success(
+        {
+          assets,
+          pagination: meta,
+          counts: {
+            all: allCount,
+            noalt: noAltCount,
+            unused: unusedCount,
+          },
+          metrics: {
+            total: allCount,
+            noAltCount,
+            unusedCount,
+            storageUsedFormatted: formatStorageKb(totalKb),
+            storageLimitFormatted: '10 GB',
+            storagePercent,
+          },
         },
-        counts: {
-          all: allCount,
-          noalt: noAltCount,
-          unused: unusedCount,
-        },
-        metrics: {
-          total: allCount,
-          noAltCount,
-          unusedCount,
-          storageUsedFormatted: formatStorageKb(totalKb),
-          storageLimitFormatted: '10 GB',
-          storagePercent,
-        },
-      },
-      'Media assets retrieved successfully',
-    );
+        'Media assets retrieved successfully',
+      ),
+      meta,
+    };
+  }
+
+  // Total stored size (KB) of a tenant's media, summed in the database from the
+  // human-readable `size` strings ("240 KB", "1.2 MB") without loading every row.
+  private async sumStorageKb(tenantId: string): Promise<number> {
+    try {
+      const rows = await this.prisma.$queryRaw<
+        Array<{ totalKb: number | null }>
+      >`
+        SELECT COALESCE(SUM(
+          CASE upper(m[2])
+            WHEN 'B' THEN m[1]::numeric / 1024
+            WHEN 'KB' THEN m[1]::numeric
+            WHEN 'MB' THEN m[1]::numeric * 1024
+            WHEN 'GB' THEN m[1]::numeric * 1048576
+            ELSE 0
+          END
+        ), 0)::float8 AS "totalKb"
+        FROM (
+          SELECT regexp_match(
+            btrim("size"),
+            '^([0-9]+[.]?[0-9]*|[.][0-9]+)[[:space:]]*(B|KB|MB|GB)$',
+            'i'
+          ) AS m
+          FROM media_assets
+          WHERE "tenantId" = ${tenantId} AND "size" IS NOT NULL
+        ) parsed
+        WHERE m IS NOT NULL
+      `;
+      const value = Number(rows[0]?.totalKb ?? 0);
+      return Number.isFinite(value) ? value : 0;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'unknown error';
+      this.logger.warn(`Could not compute media storage usage: ${message}`);
+      return 0;
+    }
   }
 
   // Create new media asset entry in database

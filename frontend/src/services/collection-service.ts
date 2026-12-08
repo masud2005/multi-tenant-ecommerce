@@ -56,4 +56,12 @@ export const collectionService = {
       `/owner/collections/${idOrSlug}`,
     );
   },
+
+  // Save drag & drop order (ids or slugs, top to bottom)
+  async reorderCollections(ids: string[]): Promise<ApiResponse<{ updated: number }>> {
+    return await apiClient.patch<ApiResponse<{ updated: number }>>(
+      '/owner/collections/reorder',
+      { ids },
+    );
+  },
 };

@@ -125,6 +125,7 @@ enum DiscountStatus {
   ACTIVE
   SCHEDULED
   EXPIRED
+  DISABLED
 }
 
 enum CustomerSegment {

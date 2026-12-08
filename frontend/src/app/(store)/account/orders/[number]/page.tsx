@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { use, useState } from 'react';
+import React, { use, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { useStore } from '@/contexts/StoreContext';
@@ -18,6 +18,7 @@ import {
   OrderActivityCard,
 } from '@/components/store/account/orders';
 import { orderService } from '@/services/order-service';
+import type { Order } from '@/types/commerce';
 import {
   downloadOrderInvoicePdf,
   resolveInvoiceStore,
@@ -31,10 +32,41 @@ export default function AccountOrderDetailPage({ params }: OrderDetailPageProps)
   const { number } = use(params);
   const { orders, returns, refreshOrders } = useStore();
   const { tenant } = useTenant();
-  const order = orders.find((o) => o.number === number || o.id === number);
+  const cached = orders.find((o) => o.number === number || o.id === number);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
+
+  // Older orders are not in the store's recent list: load this one by number
+  const [fetched, setFetched] = useState<Order | null>(null);
+  const [fetchState, setFetchState] = useState<'idle' | 'loading' | 'done'>('idle');
+  const [refetchTick, setRefetchTick] = useState(0);
+  useEffect(() => {
+    if (cached && refetchTick === 0) return;
+    let active = true;
+    setFetchState('loading');
+    orderService
+      .getOrderDetail(number)
+      .then((res) => {
+        if (active) setFetched(res?.data ?? null);
+      })
+      .catch(() => {
+        if (active) setFetched(null);
+      })
+      .finally(() => {
+        if (active) setFetchState('done');
+      });
+    return () => {
+      active = false;
+    };
+  }, [number, cached, refetchTick]);
+
+  const order =
+    refetchTick > 0 && fetched ? fetched : cached ?? (fetched?.number === number || fetched?.id === number ? fetched : undefined);
+
+  if (!order && fetchState !== 'done') {
+    return <p className="text-sm text-ink-muted">Loading order…</p>;
+  }
 
   if (!order) {
     return (
@@ -68,6 +100,7 @@ export default function AccountOrderDetailPage({ params }: OrderDetailPageProps)
       setCancelling(true);
       await orderService.cancelCustomerOrder(order.number || orderId);
       await refreshOrders?.();
+      if (!cached) setRefetchTick((t) => t + 1); // not in the recent list: reload it
       setConfirmCancel(false);
       toast.success(
         order.paymentStatus === 'paid'

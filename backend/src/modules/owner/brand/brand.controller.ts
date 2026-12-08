@@ -23,6 +23,7 @@ import {
 import { BrandService } from './brand.service';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
+import { ReorderDto } from '../../../common/dto/reorder.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
@@ -57,6 +58,19 @@ export class BrandController {
     @CurrentUser() user?: AuthUser,
   ) {
     return this.brandService.create(dto, file, user?.tenantId);
+  }
+
+  // Must be declared before ':idOrSlug' routes so "reorder" is not taken as a slug
+  @Patch('reorder')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Save the drag & drop display order of brands' })
+  @ApiResponse({ status: 200, description: 'Brand order saved successfully' })
+  @ApiResponse({
+    status: 409,
+    description: 'List is stale or contains unknown brands',
+  })
+  async reorder(@Body() dto: ReorderDto, @CurrentUser() user?: AuthUser) {
+    return this.brandService.reorder(dto.ids, user?.tenantId);
   }
 
   @Get()

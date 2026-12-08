@@ -40,6 +40,13 @@ export interface PlaceOrderInput {
 export interface StoreContextValue {
   isStoreLoading: boolean;
   isProductsLoading?: boolean;
+  /**
+   * Load products (ids or slugs) into `products` if they are not there yet.
+   * `products` is a registry of loaded products, not the whole catalog.
+   */
+  ensureProducts?: (ids: Array<string | null | undefined>) => Promise<void>;
+  /** Put already-fetched products into the registry (e.g. a listing page's results). */
+  registerProducts?: (list: Product[]) => void;
   isCategoriesLoading?: boolean;
   isCollectionsLoading?: boolean;
   products: Product[];
@@ -87,6 +94,8 @@ export interface StoreContextValue {
   setDefaultAddress: (id: string) => Promise<void> | void;
   placeOrder: (input: PlaceOrderInput) => Promise<Order>;
   isOrdersLoading?: boolean;
+  /** Total orders of the signed-in customer; `orders` holds only the newest ones */
+  ordersTotal?: number;
   refreshOrders?: () => Promise<void>;
   setOrderStatus: (
     orderId: string,

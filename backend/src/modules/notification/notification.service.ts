@@ -10,6 +10,7 @@ import {
   QueryNotificationDto,
 } from './dto/notification.dto';
 import { DEFAULT_NOTIFICATION_TEMPLATES } from './notification-template.defaults';
+import { ResponseHelper } from '../../common/helpers/response.helper';
 
 @Injectable()
 export class NotificationService {
@@ -233,22 +234,37 @@ export class NotificationService {
     query: QueryNotificationDto = {},
   ) {
     const page = Number(query.page) || 1;
-    const limit = Number(query.limit) || 20;
+    const limit = Math.min(Number(query.limit) || 20, 100);
     const skip = (page - 1) * limit;
 
-    const whereClause: Prisma.NotificationWhereInput = {
+    const baseWhere: Prisma.NotificationWhereInput = {
       userId,
       tenantId,
     };
 
-    if (query.unreadOnly) {
-      whereClause.isRead = false;
+    const search = query.search?.trim();
+    if (search) {
+      baseWhere.OR = [
+        { title: { contains: search, mode: 'insensitive' } },
+        { message: { contains: search, mode: 'insensitive' } },
+      ];
     }
 
-    const [items, total, unreadCount] = await Promise.all([
+    // Type tab counts honour search + unread filter but not the type itself
+    const countWhere: Prisma.NotificationWhereInput = { ...baseWhere };
+    if (query.unreadOnly) {
+      countWhere.isRead = false;
+    }
+
+    const whereClause: Prisma.NotificationWhereInput = { ...countWhere };
+    if (query.type && query.type.toUpperCase() !== 'ALL') {
+      whereClause.type = { equals: query.type, mode: 'insensitive' };
+    }
+
+    const [items, total, unreadCount, typeGroups] = await Promise.all([
       this.prisma.notification.findMany({
         where: whereClause,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip,
         take: limit,
       }),
@@ -256,16 +272,28 @@ export class NotificationService {
       this.prisma.notification.count({
         where: { userId, tenantId, isRead: false },
       }),
+      this.prisma.notification.groupBy({
+        by: ['type'],
+        where: countWhere,
+        _count: { _all: true },
+      }),
     ]);
 
+    const typeCounts: Record<string, number> = { all: 0 };
+    for (const group of typeGroups) {
+      typeCounts[group.type] =
+        (typeCounts[group.type] ?? 0) + group._count._all;
+      typeCounts.all += group._count._all;
+    }
+
+    // Shape kept as { items, meta } for existing clients (bell + admin page);
+    // meta now also carries hasNextPage/hasPreviousPage and per-type counts
     return {
       items,
       meta: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
+        ...ResponseHelper.buildPaginationMeta(total, page, limit),
         unreadCount,
+        typeCounts,
       },
     };
   }

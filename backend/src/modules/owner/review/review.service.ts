@@ -47,34 +47,35 @@ export class ReviewService {
   async getReviews(query: OwnerReviewQueryDto, tenantId?: string) {
     const targetTenantId = await this.resolveTenantId(tenantId);
 
-    const where: Prisma.ReviewWhereInput = {
+    // A reply counts only when it has text (same rule as the stats below)
+    const hasReplyWhere: Prisma.ReviewWhereInput = {
+      NOT: [{ reply: null }, { reply: '' }],
+    };
+    const noReplyWhere: Prisma.ReviewWhereInput = {
+      OR: [{ reply: null }, { reply: '' }],
+    };
+
+    // Every filter except the reply tab: the tab counters use this
+    const baseWhere: Prisma.ReviewWhereInput = {
       tenantId: targetTenantId,
       deletedAt: null,
     };
 
     if (query.rating && query.rating >= 1 && query.rating <= 5) {
-      where.rating = query.rating;
+      baseWhere.rating = query.rating;
     }
 
     if (query.productId) {
-      where.productId = query.productId;
-    }
-
-    if (typeof query.hasReply === 'boolean') {
-      if (query.hasReply) {
-        where.reply = { not: null };
-      } else {
-        where.reply = null;
-      }
+      baseWhere.productId = query.productId;
     }
 
     if (query.withPhotosOnly) {
-      where.photos = { isEmpty: false };
+      baseWhere.photos = { isEmpty: false };
     }
 
     if (query.search?.trim()) {
       const s = query.search.trim();
-      where.OR = [
+      baseWhere.OR = [
         { author: { contains: s, mode: 'insensitive' } },
         { title: { contains: s, mode: 'insensitive' } },
         { body: { contains: s, mode: 'insensitive' } },
@@ -82,15 +83,40 @@ export class ReviewService {
       ];
     }
 
+    const where: Prisma.ReviewWhereInput =
+      typeof query.hasReply === 'boolean'
+        ? {
+            AND: [baseWhere, query.hasReply ? hasReplyWhere : noReplyWhere],
+          }
+        : baseWhere;
+
     const page = query.page && query.page > 0 ? query.page : 1;
     const limit = query.limit && query.limit > 0 ? query.limit : 20;
     const skip = (page - 1) * limit;
 
     const sortBy = query.sortBy || 'createdAt';
     const sortOrder = query.sortOrder || 'desc';
-    const orderBy = { [sortBy]: sortOrder };
+    // id tiebreaker keeps paging deterministic
+    const orderBy: Prisma.ReviewOrderByWithRelationInput[] = [
+      { [sortBy]: sortOrder },
+      { id: sortOrder },
+    ];
 
-    const [reviews, total, publishedReviews] = await Promise.all([
+    const publishedWhere: Prisma.ReviewWhereInput = {
+      tenantId: targetTenantId,
+      deletedAt: null,
+      status: ReviewStatus.PUBLISHED,
+    };
+
+    const [
+      reviews,
+      total,
+      ratingGroups,
+      repliedCount,
+      withPhotosCount,
+      tabAll,
+      tabReplied,
+    ] = await Promise.all([
       this.prisma.review.findMany({
         where,
         include: {
@@ -122,17 +148,22 @@ export class ReviewService {
         take: limit,
       }),
       this.prisma.review.count({ where }),
-      this.prisma.review.findMany({
-        where: {
-          tenantId: targetTenantId,
-          deletedAt: null,
-          status: ReviewStatus.PUBLISHED,
-        },
-        select: {
-          rating: true,
-          reply: true,
-          photos: true,
-        },
+      // Store-wide published stats via aggregates (no row loading)
+      this.prisma.review.groupBy({
+        by: ['rating'],
+        where: publishedWhere,
+        _count: { _all: true },
+      }),
+      this.prisma.review.count({
+        where: { AND: [publishedWhere, hasReplyWhere] },
+      }),
+      this.prisma.review.count({
+        where: { ...publishedWhere, photos: { isEmpty: false } },
+      }),
+      // Reply-tab counters: ignore the reply tab, honor search/filters
+      this.prisma.review.count({ where: baseWhere }),
+      this.prisma.review.count({
+        where: { AND: [baseWhere, hasReplyWhere] },
       }),
     ]);
 
@@ -144,45 +175,48 @@ export class ReviewService {
       1: 0,
     };
     let totalScore = 0;
-    let repliedCount = 0;
-    let withPhotosCount = 0;
+    let totalPublished = 0;
 
-    publishedReviews.forEach((r) => {
-      const star = Math.min(5, Math.max(1, r.rating));
-      distribution[star] = (distribution[star] || 0) + 1;
-      totalScore += star;
-      if (r.reply && r.reply.trim().length > 0) {
-        repliedCount++;
-      }
-      if (r.photos && r.photos.length > 0) {
-        withPhotosCount++;
-      }
+    ratingGroups.forEach((g) => {
+      const star = Math.min(5, Math.max(1, g.rating));
+      const n = g._count._all;
+      distribution[star] = (distribution[star] || 0) + n;
+      totalScore += star * n;
+      totalPublished += n;
     });
 
-    const totalPublished = publishedReviews.length;
     const averageRating =
       totalPublished > 0 ? Number((totalScore / totalPublished).toFixed(1)) : 0;
 
-    return ResponseHelper.success(
-      {
-        reviews,
-        stats: {
-          totalReviews: totalPublished,
-          averageRating,
-          distribution,
-          repliedCount,
-          pendingReplyCount: Math.max(0, totalPublished - repliedCount),
-          withPhotosCount,
+    const counts = {
+      all: tabAll,
+      replied: tabReplied,
+      pending: Math.max(0, tabAll - tabReplied),
+    };
+    const meta = ResponseHelper.buildPaginationMeta(total, page, limit);
+
+    return {
+      ...ResponseHelper.success(
+        {
+          reviews,
+          stats: {
+            totalReviews: totalPublished,
+            averageRating,
+            distribution,
+            repliedCount,
+            pendingReplyCount: Math.max(0, totalPublished - repliedCount),
+            withPhotosCount,
+          },
+          counts,
+          pagination: {
+            ...meta,
+            totalPages: meta.totalPages || 1,
+          },
         },
-        pagination: {
-          total,
-          page,
-          limit,
-          totalPages: Math.ceil(total / limit) || 1,
-        },
-      },
-      'Store reviews retrieved successfully',
-    );
+        'Store reviews retrieved successfully',
+      ),
+      meta: { ...meta, counts },
+    };
   }
 
   async getReviewById(id: string, tenantId?: string) {

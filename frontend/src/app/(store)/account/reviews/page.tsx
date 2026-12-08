@@ -20,6 +20,9 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { formatDate } from '@/utils/format';
 import { getDisplayReviewTitle } from '@/utils/review';
 import type { Review } from '@/types/review';
+import { Pagination } from '@/components/ui/Pagination';
+
+const PAGE_SIZE = 10;
 
 type ReviewableProduct = {
   id: string;
@@ -34,12 +37,23 @@ export default function AccountReviewsPage() {
   const [mine, setMine] = useState<Review[]>([]);
   const [toReview, setToReview] = useState<ReviewableProduct[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [totalReviews, setTotalReviews] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
 
   const fetchMyReviews = useCallback(async () => {
     setIsLoading(true);
     try {
-      const res = await reviewService.getMyReviews();
-      setMine(res?.data?.reviews || []);
+      const res = await reviewService.getMyReviews({ page, limit: PAGE_SIZE });
+      const list = res?.data?.reviews || [];
+      const pages = res?.data?.pagination?.totalPages ?? 1;
+      if (list.length === 0 && page > 1 && pages < page) {
+        setPage(Math.max(1, pages));
+        return;
+      }
+      setMine(list);
+      setTotalReviews(res?.data?.pagination?.total ?? list.length);
+      setTotalPages(pages);
       setToReview(res?.data?.reviewableProducts || []);
     } catch (err) {
       console.warn('Could not load customer reviews:', err);
@@ -48,7 +62,7 @@ export default function AccountReviewsPage() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [page]);
 
   useEffect(() => {
     fetchMyReviews();
@@ -135,7 +149,7 @@ export default function AccountReviewsPage() {
 
           <section className="space-y-4">
             <h2 className="font-display text-lg font-semibold text-ink">
-              Published Reviews ({mine.length})
+              Published Reviews ({totalReviews})
             </h2>
 
             {mine.length === 0 ? (
@@ -231,6 +245,19 @@ export default function AccountReviewsPage() {
                 })}
               </div>
             )}
+
+            <Pagination
+              className="pt-4"
+              currentPage={page}
+              totalPages={totalPages}
+              totalItems={totalReviews}
+              pageSize={PAGE_SIZE}
+              itemLabel="reviews"
+              onPageChange={(p) => {
+                setPage(p);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
           </section>
         </>
       )}

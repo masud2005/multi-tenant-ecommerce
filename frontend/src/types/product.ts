@@ -30,6 +30,8 @@ export interface Product {
   slug: string;
   title: string;
   brand: string;
+  /** Manual display order of the product's brand (lower first). */
+  brandOrder?: number;
   category: CategoryKey;
   subcategory: string;
   collections: string[];

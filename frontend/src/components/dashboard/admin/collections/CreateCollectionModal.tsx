@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { toast } from 'sonner';
 import {
   Sparkles,
@@ -17,6 +17,7 @@ import {
   Trash2,
   UploadCloud,
   FolderOpen,
+  Loader2,
 } from 'lucide-react';
 import { MediaPickerModal } from '@/components/dashboard/admin/media/MediaPickerModal';
 import { Modal } from '@/components/ui/Modal';
@@ -27,6 +28,8 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
 import { cn } from '@/lib/utils';
 import { collectionService } from '@/services/collection-service';
+import { productService } from '@/services/product-service';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import type { Product } from '@/types/product';
 import type { CollectionItem, CollectionType, CollectionRule } from '@/types/collection';
 
@@ -57,14 +60,14 @@ const typeOptions: [CollectionType, string, string, React.ReactNode][] = [
 interface CreateCollectionModalProps {
   open: boolean;
   onClose: () => void;
-  products: Product[];
+  /** @deprecated Ignored: the picker and rule preview query the server. */
+  products?: Product[];
   initialCollection?: CollectionItem | null;
   onSaveCollection?: (collection: CollectionItem, isNew: boolean) => void;
   onCreateCollection?: (newCollection: CollectionItem) => void;
 }
 
 interface CollectionFormProps {
-  products: Product[];
   initialCollection?: CollectionItem | null;
   onClose: () => void;
   onSaveCollection?: (collection: CollectionItem, isNew: boolean) => void;
@@ -87,21 +90,10 @@ function parseInitialRule(initialCollection?: CollectionItem | null): Collection
   return { field: 'Tag', op: 'contains', value: 'eid' };
 }
 
-function parseInitialProductSlugs(
-  initialCollection?: CollectionItem | null,
-  products: Product[] = []
-): string[] {
-  if (!initialCollection) return [];
-  if (initialCollection.productSlugs && initialCollection.productSlugs.length > 0) {
-    return initialCollection.productSlugs;
-  }
-  return products
-    .filter((p) => p.collections?.includes(initialCollection.slug))
-    .map((p) => p.slug);
-}
+const PICKER_PAGE_SIZE = 20;
+const RULE_SAMPLE_SIZE = 10;
 
 function CollectionForm({
-  products,
   initialCollection,
   onClose,
   onSaveCollection,
@@ -114,10 +106,26 @@ function CollectionForm({
   const [description, setDescription] = useState(initialCollection?.description || '');
   const [type, setType] = useState<CollectionType>(initialCollection?.type || 'rule');
   const [rule, setRule] = useState<CollectionRule>(() => parseInitialRule(initialCollection));
-  const [selectedProductSlugs, setSelectedProductSlugs] = useState<string[]>(() =>
-    parseInitialProductSlugs(initialCollection, products)
+  // Manual selection: product ids in display order, plus the loaded products for display
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedById, setSelectedById] = useState<Record<string, Product>>({});
+  // Editing a manual collection: its current products are loaded from the server first.
+  // Until then (or if that fails) the product list is not sent, so it is never wiped by mistake.
+  const needsMembers = Boolean(
+    initialCollection && String(initialCollection.type ?? 'manual').toLowerCase() === 'manual',
+  );
+  const [membersState, setMembersState] = useState<'loading' | 'ready' | 'failed'>(
+    needsMembers ? 'loading' : 'ready',
   );
   const [productSearch, setProductSearch] = useState('');
+  const debouncedProductSearch = useDebouncedValue(productSearch.trim(), 300);
+  const [pickerItems, setPickerItems] = useState<Product[]>([]);
+  const [pickerPage, setPickerPage] = useState(1);
+  const [pickerMeta, setPickerMeta] = useState<{ total: number; hasNextPage: boolean } | null>(
+    null,
+  );
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const [isFeatured, setIsFeatured] = useState(Boolean(initialCollection?.isFeatured));
   const [isActive, setIsActive] = useState(initialCollection?.isActive ?? true);
   const [seoTitle, setSeoTitle] = useState(initialCollection?.seoTitle || '');
@@ -151,38 +159,115 @@ function CollectionForm({
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Automated Rule Matches
-  const ruleMatches = useMemo(() => {
-    const v = rule.value.toLowerCase().trim();
-    if (!v) return [];
-    return products.filter((p) => {
-      if (rule.field === 'Tag') {
-        return p.tags?.some((t) => t.toLowerCase().includes(v));
-      }
-      if (rule.field === 'Price') {
-        const num = Number(rule.value);
-        if (isNaN(num)) return false;
-        return (p.salePrice ?? p.price) < num;
-      }
-      return p.title.toLowerCase().includes(v);
-    });
-  }, [products, rule]);
+  // ---- Editing a manual collection: load its current products (all pages)
+  const collectionRef = initialCollection?.id || initialCollection?.slug || '';
+  useEffect(() => {
+    if (!needsMembers || !collectionRef) return;
+    let cancelled = false;
+    productService
+      .getProducts({ collection: collectionRef, status: 'all' })
+      .then((list) => {
+        if (cancelled) return;
+        setSelectedIds(list.map((p) => p.id));
+        setSelectedById(Object.fromEntries(list.map((p) => [p.id, p])));
+        setMembersState('ready');
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        console.error('Failed to load collection products:', err);
+        setMembersState('failed');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsMembers, collectionRef]);
 
-  // Filtered products for manual picker
-  const filteredProducts = useMemo(() => {
-    if (!productSearch.trim()) return products;
-    const q = productSearch.toLowerCase().trim();
-    return products.filter(
-      (p) =>
-        p.title.toLowerCase().includes(q) ||
-        p.category?.toLowerCase().includes(q) ||
-        p.tags?.some((t) => t.toLowerCase().includes(q))
-    );
-  }, [products, productSearch]);
+  // ---- Manual picker: server-side search and paging ("Load more")
+  const [prevPickerSearch, setPrevPickerSearch] = useState(debouncedProductSearch);
+  if (prevPickerSearch !== debouncedProductSearch) {
+    setPrevPickerSearch(debouncedProductSearch);
+    setPickerPage(1);
+  }
+
+  const pickerRequestId = useRef(0);
+  useEffect(() => {
+    if (type !== 'manual') return;
+    const id = ++pickerRequestId.current;
+    const controller = new AbortController();
+    setPickerLoading(true);
+    setPickerError(null);
+    productService
+      .listProducts(
+        {
+          search: debouncedProductSearch || undefined,
+          page: pickerPage,
+          limit: PICKER_PAGE_SIZE,
+          sortBy: 'order',
+        },
+        false,
+        { signal: controller.signal },
+      )
+      .then(({ items, meta }) => {
+        if (id !== pickerRequestId.current) return;
+        setPickerItems((prev) => (pickerPage === 1 ? items : [...prev, ...items]));
+        setPickerMeta({ total: meta.total, hasNextPage: meta.hasNextPage });
+      })
+      .catch((err: unknown) => {
+        if (id !== pickerRequestId.current || controller.signal.aborted) return;
+        setPickerError(asApiError(err).message || 'Products could not be loaded');
+      })
+      .finally(() => {
+        if (id === pickerRequestId.current) setPickerLoading(false);
+      });
+    return () => controller.abort();
+  }, [type, debouncedProductSearch, pickerPage]);
+
+  // ---- Automated rule: count and sample evaluated on the server (same logic as the saved rule)
+  const debouncedRule = useDebouncedValue(rule, 350);
+  const [ruleTotal, setRuleTotal] = useState<number | null>(null);
+  const [ruleSample, setRuleSample] = useState<Product[]>([]);
+  const [ruleLoading, setRuleLoading] = useState(false);
+  const [ruleError, setRuleError] = useState(false);
+  useEffect(() => {
+    if (type !== 'rule') return;
+    const controller = new AbortController();
+    setRuleLoading(true);
+    setRuleError(false);
+    productService
+      .listProducts(
+        {
+          ruleField: debouncedRule.field as 'Tag' | 'Title' | 'Price',
+          ruleOp: debouncedRule.op,
+          ruleValue: debouncedRule.value,
+          limit: RULE_SAMPLE_SIZE,
+          sortBy: 'order',
+        },
+        false,
+        { signal: controller.signal },
+      )
+      .then(({ items, meta }) => {
+        setRuleSample(items);
+        setRuleTotal(meta.total);
+        setRuleLoading(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setRuleSample([]);
+        setRuleTotal(null);
+        setRuleError(true);
+        setRuleLoading(false);
+      });
+    return () => controller.abort();
+  }, [type, debouncedRule]);
+
+  const selectedProducts = useMemo(
+    () => selectedIds.map((id) => selectedById[id]).filter((p): p is Product => Boolean(p)),
+    [selectedIds, selectedById],
+  );
 
   // Candidate images from products
   const suggestedImages = useMemo(() => {
-    const pool = type === 'rule' ? ruleMatches : products.filter((p) => selectedProductSlugs.includes(p.slug));
+    const pool = type === 'rule' ? ruleSample : selectedProducts;
     const imgs: string[] = [];
     pool.forEach((p) => {
       if (p.images?.[0] && !imgs.includes(p.images[0])) {
@@ -190,7 +275,7 @@ function CollectionForm({
       }
     });
     return imgs.slice(0, 8);
-  }, [type, ruleMatches, products, selectedProductSlugs]);
+  }, [type, ruleSample, selectedProducts]);
 
   // Handle local file upload
   const handleFileUpload = (file: File) => {
@@ -235,19 +320,29 @@ function CollectionForm({
     }
   };
 
-  const toggleProductSelect = (slug: string) => {
-    setSelectedProductSlugs((prev) =>
-      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const toggleProductSelect = (p: Product) => {
+    setSelectedById((prev) => (prev[p.id] ? prev : { ...prev, [p.id]: p }));
+    setSelectedIds((prev) =>
+      prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
     );
   };
 
-  const handleSelectAllFiltered = () => {
-    const slugsToAdd = filteredProducts.map((p) => p.slug);
-    setSelectedProductSlugs((prev) => Array.from(new Set([...prev, ...slugsToAdd])));
+  // Adds the products currently shown in the picker (search results loaded so far)
+  const handleSelectShown = () => {
+    setSelectedById((prev) => {
+      const next = { ...prev };
+      pickerItems.forEach((p) => {
+        next[p.id] = p;
+      });
+      return next;
+    });
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...pickerItems.map((p) => p.id)])));
   };
 
   const handleDeselectAll = () => {
-    setSelectedProductSlugs([]);
+    setSelectedIds([]);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -273,18 +368,22 @@ function CollectionForm({
     } else if (imageMode === 'products' && productSelectedImage) {
       finalImage = productSelectedImage;
     } else if (imageMode === 'products') {
-      finalImage =
-        (type === 'rule'
-          ? ruleMatches[0]?.images?.[0]
-          : products.find((p) => selectedProductSlugs.includes(p.slug))?.images?.[0]) ||
-        '';
+      finalImage = suggestedImages[0] || '';
+    }
+
+    if (type === 'manual' && membersState === 'loading') {
+      toast.error('Still loading the products in this collection — try again in a moment');
+      return;
     }
 
     const finalDescription =
       description.trim() ||
       (type === 'rule'
         ? `Automated collection based on ${rule.field} ${rule.op} "${rule.value}".`
-        : `Handpicked selection of ${selectedProductSlugs.length} items.`);
+        : `Handpicked selection of ${selectedIds.length} items.`);
+
+    // Manual list is sent only when it is known in full (never wipe it after a failed load)
+    const productIds = type === 'manual' && membersState === 'ready' ? selectedIds : undefined;
 
     const formattedRule =
       type === 'rule' ? `${rule.field} ${rule.op} "${rule.value}"` : undefined;
@@ -297,7 +396,9 @@ function CollectionForm({
       type,
       rule: formattedRule,
       ruleDetails: type === 'rule' ? rule : undefined,
-      productSlugs: type === 'manual' ? selectedProductSlugs : ruleMatches.map((p) => p.slug),
+      productSlugs:
+        type === 'manual' ? selectedProducts.map((p) => p.slug) : ruleSample.map((p) => p.slug),
+      productCount: type === 'manual' ? selectedIds.length : (ruleTotal ?? undefined),
       isFeatured,
       isActive,
       seoTitle: seoTitle.trim() || title.trim(),
@@ -317,6 +418,7 @@ function CollectionForm({
           seoDescription: seoDescription.trim() || undefined,
           type: type.toUpperCase() as 'MANUAL' | 'RULE',
           rule: type === 'rule' ? rule : undefined,
+          productIds,
           isActive,
           isFeatured,
         });
@@ -331,6 +433,7 @@ function CollectionForm({
           seoDescription: seoDescription.trim() || undefined,
           type: type.toUpperCase() as 'MANUAL' | 'RULE',
           rule: type === 'rule' ? rule : undefined,
+          productIds,
           isActive,
           isFeatured,
         });
@@ -418,8 +521,16 @@ function CollectionForm({
               <Sparkles className="h-4 w-4 text-clay" />
               <span>Condition Rules</span>
             </span>
-            <span className="text-xs text-ink-muted">
-              <span className="font-semibold text-ink">{ruleMatches.length}</span> products match
+            <span className="flex items-center gap-1.5 text-xs text-ink-muted" aria-live="polite">
+              {ruleLoading && <Loader2 className="h-3 w-3 animate-spin text-clay" aria-hidden />}
+              {ruleError ? (
+                <span className="text-danger">Could not check matches</span>
+              ) : (
+                <>
+                  <span className="font-semibold text-ink tabular-nums">{ruleTotal ?? '…'}</span>{' '}
+                  products match
+                </>
+              )}
             </span>
           </div>
 
@@ -447,11 +558,11 @@ function CollectionForm({
             />
           </div>
 
-          {ruleMatches.length > 0 ? (
+          {ruleSample.length > 0 ? (
             <div className="pt-2">
               <p className="text-xs text-ink-muted mb-2">Live matching preview:</p>
               <div className="flex flex-wrap gap-2">
-                {ruleMatches.slice(0, 10).map((p) => (
+                {ruleSample.map((p) => (
                   <div
                     key={p.id}
                     className="group relative h-14 w-12 overflow-hidden rounded-md border border-line bg-subtle"
@@ -468,14 +579,14 @@ function CollectionForm({
                     ) : null}
                   </div>
                 ))}
-                {ruleMatches.length > 10 && (
+                {(ruleTotal ?? 0) > ruleSample.length && (
                   <div className="flex h-14 w-12 items-center justify-center rounded-md border border-dashed border-line bg-surface text-xs font-medium text-ink-muted">
-                    +{ruleMatches.length - 10}
+                    +{(ruleTotal ?? 0) - ruleSample.length}
                   </div>
                 )}
               </div>
             </div>
-          ) : (
+          ) : ruleLoading || ruleError || ruleTotal === null ? null : (
             <p className="text-xs text-warning pt-1">
               No products currently match this rule. You can still save it and products will be added automatically when tags/prices change.
             </p>
@@ -483,7 +594,7 @@ function CollectionForm({
         </div>
       )}
 
-      {/* MANUAL PRODUCT PICKER SECTION */}
+      {/* MANUAL PRODUCT PICKER SECTION (server-side search & paging) */}
       {type === 'manual' && (
         <div className="rounded-xl border border-line bg-surface p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -492,8 +603,21 @@ function CollectionForm({
                 <Hand className="h-4 w-4 text-ink-muted" />
                 <span>Select Products for Collection</span>
               </span>
-              <p className="text-xs text-ink-muted mt-0.5">
-                {selectedProductSlugs.length} of {products.length} products selected
+              <p className="text-xs text-ink-muted mt-0.5" aria-live="polite">
+                {membersState === 'loading' ? (
+                  'Loading the products in this collection…'
+                ) : membersState === 'failed' ? (
+                  <span className="text-danger">
+                    Current products could not be loaded — the product list will be kept as it is.
+                  </span>
+                ) : (
+                  <>
+                    {selectedIds.length} selected
+                    {pickerMeta && !debouncedProductSearch
+                      ? ` of ${pickerMeta.total} products`
+                      : ''}
+                  </>
+                )}
               </p>
             </div>
 
@@ -502,12 +626,13 @@ function CollectionForm({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={handleSelectAllFiltered}
+                onClick={handleSelectShown}
+                disabled={membersState !== 'ready' || pickerItems.length === 0}
                 className="text-xs h-7 px-2 cursor-pointer"
               >
-                Select matching ({filteredProducts.length})
+                Select shown ({pickerItems.length})
               </Button>
-              {selectedProductSlugs.length > 0 && (
+              {selectedIds.length > 0 && membersState === 'ready' && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -521,12 +646,31 @@ function CollectionForm({
             </div>
           </div>
 
+          {/* Selected products (chips) */}
+          {selectedProducts.length > 0 && (
+            <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+              {selectedProducts.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => toggleProductSelect(p)}
+                  className="inline-flex max-w-[200px] items-center gap-1 rounded-full border border-line bg-canvas/60 px-2 py-0.5 text-xs text-ink hover:border-danger hover:text-danger cursor-pointer"
+                  title={`Remove ${p.title}`}
+                >
+                  <span className="truncate">{p.title}</span>
+                  <span aria-hidden>×</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Search filter for picker */}
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-muted" />
             <input
               type="text"
-              placeholder="Search products by title, category, or tag..."
+              placeholder="Search products by title, SKU, category, brand or tag..."
+              aria-label="Search products"
               value={productSearch}
               onChange={(e) => setProductSearch(e.target.value)}
               className="h-9 w-full rounded-md border border-line bg-canvas/50 pl-9 pr-3 text-xs text-ink placeholder:text-ink-muted focus:border-clay focus:outline-none focus:ring-1 focus:ring-clay/30"
@@ -535,60 +679,98 @@ function CollectionForm({
 
           {/* Scrollable list of selectable products */}
           <div className="max-h-56 overflow-y-auto rounded-lg border border-line divide-y divide-line/60 bg-surface">
-            {filteredProducts.length === 0 ? (
-              <div className="p-6 text-center text-xs text-ink-muted">
-                No products found matching &quot;{productSearch}&quot;
+            {pickerError && pickerItems.length === 0 ? (
+              <div className="p-6 text-center text-xs text-danger" role="alert">
+                {pickerError}
+              </div>
+            ) : pickerItems.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 p-6 text-center text-xs text-ink-muted">
+                {pickerLoading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-clay" /> Loading products…
+                  </>
+                ) : debouncedProductSearch ? (
+                  <>No products found matching &quot;{debouncedProductSearch}&quot;</>
+                ) : (
+                  'No products yet'
+                )}
               </div>
             ) : (
-              filteredProducts.map((p) => {
-                const isSelected = selectedProductSlugs.includes(p.slug);
-                return (
-                  <div
-                    key={p.id}
-                    onClick={() => toggleProductSelect(p.slug)}
-                    className={cn(
-                      'flex items-center gap-3 px-3 py-2 text-left transition-colors cursor-pointer select-none',
-                      isSelected ? 'bg-canvas/80' : 'hover:bg-subtle/50'
-                    )}
-                  >
-                    <div
+              <>
+                {pickerItems.map((p) => {
+                  const isSelected = selectedSet.has(p.id);
+                  const disabled = membersState !== 'ready';
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={isSelected}
+                      onClick={() => toggleProductSelect(p)}
                       className={cn(
-                        'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
-                        isSelected
-                          ? 'border-ink bg-ink text-canvas'
-                          : 'border-line-strong bg-surface'
+                        'flex w-full items-center gap-3 px-3 py-2 text-left transition-colors select-none',
+                        disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                        isSelected ? 'bg-canvas/80' : 'hover:bg-subtle/50'
                       )}
                     >
-                      {isSelected && <Check className="h-3 w-3" strokeWidth={3} />}
-                    </div>
+                      <div
+                        className={cn(
+                          'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
+                          isSelected
+                            ? 'border-ink bg-ink text-canvas'
+                            : 'border-line-strong bg-surface'
+                        )}
+                      >
+                        {isSelected && <Check className="h-3 w-3" strokeWidth={3} />}
+                      </div>
 
-                    <div className="h-10 w-9 shrink-0 overflow-hidden rounded bg-subtle">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      {p.images?.[0] ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={p.images[0]}
-                          alt={p.title}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : null}
-                    </div>
+                      <div className="h-10 w-9 shrink-0 overflow-hidden rounded bg-subtle">
+                        {p.images?.[0] ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={p.images[0]}
+                            alt={p.title}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : null}
+                      </div>
 
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-medium text-ink">{p.title}</p>
-                      <p className="text-xs text-ink-muted capitalize">
-                        {p.category} &bull; ৳{p.salePrice ?? p.price}
-                      </p>
-                    </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-ink">{p.title}</p>
+                        <p className="text-xs text-ink-muted capitalize">
+                          {p.category} &bull; ৳{p.salePrice ?? p.price}
+                        </p>
+                      </div>
 
-                    {isSelected && (
-                      <span className="shrink-0 text-xs font-medium text-clay">
-                        Added
-                      </span>
-                    )}
+                      {isSelected && (
+                        <span className="shrink-0 text-xs font-medium text-clay">
+                          Added
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {pickerMeta?.hasNextPage && (
+                  <div className="p-2 text-center">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={pickerLoading}
+                      onClick={() => setPickerPage((n) => n + 1)}
+                      className="text-xs h-7 px-3 cursor-pointer"
+                    >
+                      {pickerLoading ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin" /> Loading…
+                        </>
+                      ) : (
+                        `Load more (${pickerMeta.total - pickerItems.length} more)`
+                      )}
+                    </Button>
                   </div>
-                );
-              })
+                )}
+              </>
             )}
           </div>
         </div>
@@ -957,7 +1139,6 @@ function CollectionForm({
 export function CreateCollectionModal({
   open,
   onClose,
-  products,
   initialCollection,
   onSaveCollection,
   onCreateCollection,
@@ -981,7 +1162,6 @@ export function CreateCollectionModal({
     >
       <CollectionForm
         key={formKey}
-        products={products}
         initialCollection={initialCollection}
         onClose={onClose}
         onSaveCollection={onSaveCollection}

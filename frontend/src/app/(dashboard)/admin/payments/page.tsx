@@ -2,11 +2,16 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { Download, Loader2, RefreshCw } from 'lucide-react';
-import { orderService } from '@/services/order-service';
+import { Download, Loader2, RefreshCw, Search } from 'lucide-react';
+import {
+  orderService,
+  type OwnerPaymentQueryParams,
+  type OwnerPaymentsMeta,
+  type PaymentRecord,
+} from '@/services/order-service';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { Panel } from '@/components/dashboard/shared/Panel';
 import { DataTable, type Column } from '@/components/dashboard/shared/DataTable';
@@ -16,82 +21,25 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/Badge';
 import { PaymentMark } from '@/components/ui/PaymentMark';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { paymentMethodLabel, paymentStatusMeta } from '@/utils/status';
 import { formatBDT, formatDateTime } from '@/utils/format';
-import type { Order, PaymentMethod, PaymentStatus } from '@/types/commerce';
+import type { PaymentMethod, PaymentStatus } from '@/types/commerce';
 
 const MANUAL_METHODS: PaymentMethod[] = ['bkash', 'nagad', 'cod'];
+const PAGE_SIZE = 25;
+const EXPORT_PAGE_SIZE = 100;
 
-interface Txn {
-  id: string;
-  orderId: string;
-  orderNumber: string;
-  customer: string;
-  method: PaymentMethod;
-  ref: string;
-  amount: number;
-  status: PaymentStatus;
-  at: string;
-}
+const STATUS_OPTIONS: { value: 'all' | PaymentStatus; label: string }[] = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'paid', label: 'Paid' },
+  { value: 'pending', label: 'Pending' },
+  { value: 'failed', label: 'Failed' },
+  { value: 'refunded', label: 'Refunded' },
+];
 
-function attemptRef(order: Order): string {
-  const attempt = order.attempts?.[0];
-  if (!attempt) return '—';
-  if (attempt.transactionId) return attempt.transactionId;
-  if (attempt.senderPhone) return attempt.senderPhone;
-  return attempt.ref || '—';
-}
-
-function buildTxns(orders: Order[]): Txn[] {
-  const list: Txn[] = [];
-  for (const o of orders) {
-    if (o.paymentMethod === 'bkash' || o.paymentMethod === 'nagad') {
-      const attempt = o.attempts?.[0];
-      list.push({
-        id: attempt?.id || `mfs-${o.id}`,
-        orderId: o.id,
-        orderNumber: o.number,
-        customer: o.customerName || o.email || '—',
-        method: o.paymentMethod,
-        ref: attemptRef(o),
-        amount: attempt?.amount ?? o.total,
-        status: (attempt?.status || o.paymentStatus) as PaymentStatus,
-        at: attempt?.at || o.createdAt,
-      });
-    } else if (o.paymentMethod === 'cod') {
-      list.push({
-        id: `cod-${o.id}`,
-        orderId: o.id,
-        orderNumber: o.number,
-        customer: o.customerName || o.email || '—',
-        method: 'cod',
-        ref: o.codCollected
-          ? `${o.courier || 'Courier'} remittance`
-          : 'Awaiting collection',
-        amount: o.total,
-        status: o.codCollected || o.paymentStatus === 'paid' ? 'paid' : 'pending',
-        at: o.createdAt,
-      });
-    }
-
-    if (o.refunded > 0) {
-      list.push({
-        id: `rf-${o.id}`,
-        orderId: o.id,
-        orderNumber: o.number,
-        customer: o.customerName || o.email || '—',
-        method: o.paymentMethod,
-        ref: `Refund · ${o.number}`,
-        amount: -o.refunded,
-        status: 'refunded',
-        at: o.updatedAt || o.createdAt,
-      });
-    }
-  }
-  return list.sort((a, b) => String(b.at).localeCompare(String(a.at)));
-}
-
-function buildPaymentsCsv(txns: Txn[]) {
+function buildPaymentsCsv(txns: PaymentRecord[]) {
   const headers = [
     'Date',
     'Order',
@@ -119,69 +67,79 @@ function buildPaymentsCsv(txns: Txn[]) {
 }
 
 export default function PaymentsPage() {
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [rows, setRows] = useState<PaymentRecord[]>([]);
+  const [meta, setMeta] = useState<OwnerPaymentsMeta | null>(null);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [method, setMethod] = useState<'all' | PaymentMethod>('all');
+  const [status, setStatus] = useState<'all' | PaymentStatus>('all');
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(q.trim(), 350);
 
-  const fetchOrders = useCallback(async () => {
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo<OwnerPaymentQueryParams>(
+    () => ({
+      search: search || undefined,
+      method,
+      status,
+    }),
+    [search, method, status],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+  }
+
+  const requestId = useRef(0);
+  const fetchPayments = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
     try {
-      const pageSize = 100;
-      let page = 1;
-      let totalPages = 1;
-      const all: Order[] = [];
-      while (page <= totalPages) {
-        const res = await orderService.getOwnerOrders({ page, limit: pageSize });
-        const batch = res?.data?.orders;
-        if (!Array.isArray(batch)) {
-          throw new Error(res?.message || 'Could not load payments');
-        }
-        all.push(...batch);
-        totalPages = Math.max(1, Number(res?.data?.pagination?.totalPages) || 1);
-        if (batch.length === 0) break;
-        page += 1;
-        if (page > 50) break;
+      const res = await orderService.getOwnerPayments({
+        ...listQuery,
+        page,
+        limit: PAGE_SIZE,
+      });
+      if (id !== requestId.current) return; // a newer request is in flight
+      // Page beyond the end (e.g. after records changed): step back
+      if (res.items.length === 0 && page > 1 && res.meta.totalPages < page) {
+        setPage(Math.max(1, res.meta.totalPages));
+        return;
       }
-      setOrders(all);
+      setRows(res.items);
+      setMeta(res.meta);
     } catch (err: unknown) {
-      setOrders([]);
+      if (id !== requestId.current) return;
+      setRows([]);
       toast.error(asApiError(err).message || 'Could not load payment records');
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, []);
+  }, [listQuery, page]);
 
   useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders]);
-
-  const txns = useMemo(() => buildTxns(orders), [orders]);
-  const rows = txns.filter((t) => method === 'all' || t.method === method);
+    fetchPayments();
+  }, [fetchPayments]);
 
   const summary = MANUAL_METHODS.map((g) => {
-    const t = txns.filter((x) => x.method === g);
-    const paid = t.filter((x) => x.status === 'paid');
-    const pending = t.filter((x) => x.status === 'pending' || x.status === 'failed');
+    const s = meta?.summary.find((x) => x.method === g);
     return {
       g,
-      volume: paid.reduce((s, x) => s + Math.max(0, x.amount), 0),
-      count: paid.length,
-      pendingCount: pending.length,
-      pendingCod:
-        g === 'cod'
-          ? orders
-              .filter(
-                (o) =>
-                  o.paymentMethod === 'cod' &&
-                  !o.codCollected &&
-                  !['cancelled', 'failed'].includes(o.status),
-              )
-              .reduce((s, o) => s + o.total, 0)
-          : 0,
+      volume: s?.volume ?? 0,
+      count: s?.paidCount ?? 0,
+      pendingCount: s?.pendingCount ?? 0,
+      pendingCod: s?.pendingAmount ?? 0,
     };
   });
 
-  const columns: Column<Txn>[] = [
+  const methodCount = (g: 'all' | PaymentMethod) => meta?.counts[g] ?? 0;
+  const total = meta?.total ?? 0;
+
+  const columns: Column<PaymentRecord>[] = [
     {
       key: 'at',
       header: 'Date',
@@ -252,22 +210,49 @@ export default function PaymentsPage() {
     },
   ];
 
-  const handleExport = () => {
-    if (rows.length === 0) {
+  // Export every record matching the current filters (walks all pages)
+  const handleExport = async () => {
+    if (total === 0) {
       toast.error('No payment records to export');
       return;
     }
-    const csv = buildPaymentsCsv(rows);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `payments_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    toast.success(`Downloaded ${rows.length} payment records`);
+    setExporting(true);
+    try {
+      const all: PaymentRecord[] = [];
+      let p = 1;
+      let totalPages = 1;
+      while (p <= totalPages) {
+        const res = await orderService.getOwnerPayments({
+          ...listQuery,
+          page: p,
+          limit: EXPORT_PAGE_SIZE,
+        });
+        all.push(...res.items);
+        totalPages = Math.max(1, res.meta.totalPages);
+        if (res.items.length === 0) break;
+        p += 1;
+        if (p > 500) break;
+      }
+      if (all.length === 0) {
+        toast.error('No payment records to export');
+        return;
+      }
+      const csv = buildPaymentsCsv(all);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `payments_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${all.length} payment records`);
+    } catch (err: unknown) {
+      toast.error(asApiError(err).message || 'Could not export payment records');
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -281,7 +266,7 @@ export default function PaymentsPage() {
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={fetchOrders}
+                onClick={fetchPayments}
                 disabled={loading}
               >
                 <RefreshCw
@@ -296,9 +281,14 @@ export default function PaymentsPage() {
                 variant="secondary"
                 size="sm"
                 onClick={handleExport}
-                disabled={loading || rows.length === 0}
+                disabled={loading || exporting || total === 0}
               >
-                <Download className="h-4 w-4" aria-hidden /> Export CSV
+                {exporting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                ) : (
+                  <Download className="h-4 w-4" aria-hidden />
+                )}{' '}
+                Export CSV
               </GuardedButton>
             </>
           }
@@ -342,16 +332,49 @@ export default function PaymentsPage() {
                     }`}
                   >
                     {g === 'all' ? 'All methods' : paymentMethodLabel[g]}
+                    {meta && (
+                      <span className="ml-1 tabular-nums opacity-70">
+                        {methodCount(g)}
+                      </span>
+                    )}
                   </button>
                 ),
               )}
             </div>
             <span className="text-xs text-ink-muted tabular-nums">
-              {loading ? 'Loading…' : `${rows.length} records`}
+              {loading && !meta ? 'Loading…' : `${total} records`}
             </span>
           </div>
 
-          {loading ? (
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 sm:px-5 py-3">
+            <div className="relative w-full sm:w-auto sm:min-w-[220px] flex-1">
+              <Search
+                className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                aria-hidden
+              />
+              <input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Search by order #, customer, phone or TrxID…"
+                aria-label="Search payments"
+                className="h-9 w-full rounded-md border border-line bg-canvas pl-8 pr-3 text-sm text-ink placeholder:text-ink-muted focus:border-clay focus:outline-none"
+              />
+            </div>
+            <select
+              aria-label="Payment status filter"
+              value={status}
+              onChange={(e) => setStatus(e.target.value as typeof status)}
+              className="h-9 w-full sm:w-auto rounded-md border border-line bg-surface px-2.5 text-sm text-ink focus:outline-none"
+            >
+              {STATUS_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {loading && rows.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-16 text-ink-muted">
               <Loader2 className="h-5 w-5 animate-spin text-clay" />
               <span className="text-xs">Loading payments from database…</span>
@@ -360,11 +383,27 @@ export default function PaymentsPage() {
             <div className="py-10">
               <EmptyState
                 title="No payment records"
-                description="COD and manual bKash/Nagad transactions from orders will appear here."
+                description={
+                  search || method !== 'all' || status !== 'all'
+                    ? 'Try adjusting your filters or search term.'
+                    : 'COD and manual bKash/Nagad transactions from orders will appear here.'
+                }
               />
             </div>
           ) : (
             <DataTable columns={columns} rows={rows} rowKey={(r) => r.id} />
+          )}
+
+          {meta && meta.totalPages > 1 && (
+            <Pagination
+              className="border-t border-line px-4 pt-3 pb-3"
+              currentPage={page}
+              totalPages={meta.totalPages}
+              totalItems={meta.total}
+              pageSize={meta.limit}
+              itemLabel="records"
+              onPageChange={setPage}
+            />
           )}
         </Panel>
       </div>

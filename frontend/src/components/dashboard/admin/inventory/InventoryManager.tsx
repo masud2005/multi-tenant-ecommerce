@@ -2,15 +2,16 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
-import { Download, RefreshCw } from 'lucide-react';
-import { useAdmin } from '@/contexts/AdminContext';
+import { Download, RefreshCw, Search } from 'lucide-react';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
 import { Tabs } from '@/components/ui/Tabs';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/utils/cn';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import {
   inventoryService,
   type InventoryOverviewData,
@@ -24,6 +25,8 @@ import { InventoryLedgerTable } from './InventoryLedgerTable';
 import { AdjustStockModal, type AdjustModalTarget } from './AdjustStockModal';
 
 type Tab = 'stock' | 'ledger';
+
+const PAGE_SIZE = 25;
 
 const REASON_MAP: Record<string, string> = {
   Received: 'RECEIVED',
@@ -57,11 +60,23 @@ function mapMovementReason(reason: string) {
 }
 
 export function InventoryManager() {
-  const { actor } = useAdmin();
   const [tab, setTab] = useState<Tab>('stock');
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const debouncedQuery = useDebouncedValue(searchQuery.trim(), 350);
   const [stockFilter, setStockFilter] = useState<StockFilterType>('all');
+  const [page, setPage] = useState(1);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerTotalPages, setLedgerTotalPages] = useState(1);
+  const [ledgerTotal, setLedgerTotal] = useState(0);
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const debouncedLedgerSearch = useDebouncedValue(ledgerSearch.trim(), 350);
+  // A new ledger search starts again from page 1 (reset during render)
+  const [prevLedgerSearch, setPrevLedgerSearch] = useState(debouncedLedgerSearch);
+  if (prevLedgerSearch !== debouncedLedgerSearch) {
+    setPrevLedgerSearch(debouncedLedgerSearch);
+    setLedgerPage(1);
+  }
+  const [exporting, setExporting] = useState(false);
 
   const [inventoryData, setInventoryData] = useState<InventoryOverviewData | null>(
     null,
@@ -74,45 +89,81 @@ export function InventoryManager() {
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedQuery(searchQuery);
-    }, 300);
-    return () => clearTimeout(handler);
-  }, [searchQuery]);
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo(
+    () => ({
+      search: debouncedQuery || undefined,
+      stockStatus: stockFilter,
+    }),
+    [debouncedQuery, stockFilter],
+  );
 
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+  }
+
+  const requestId = useRef(0);
   const fetchInventory = useCallback(
     async (isSilent = false) => {
+      const id = ++requestId.current;
       if (!isSilent) setLoading(true);
       try {
         const res = await inventoryService.getOverview({
-          search: debouncedQuery.trim() || undefined,
-          stockStatus: stockFilter,
+          ...listQuery,
+          page,
+          limit: PAGE_SIZE,
         });
+        if (id !== requestId.current) return; // a newer request is in flight
 
         if (res && res.data) {
+          const p = res.data.pagination;
+          // Page beyond the end: step back
+          if (res.data.items.length === 0 && page > 1 && p && p.totalPages < page) {
+            setPage(Math.max(1, p.totalPages));
+            return;
+          }
           setInventoryData(res.data);
         } else {
           setInventoryData(null);
         }
       } catch (err: unknown) {
+        if (id !== requestId.current) return;
         console.error('Failed to fetch inventory:', err);
         setInventoryData(null);
         toast.error(asApiError(err).message || 'Failed to load inventory data');
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (id === requestId.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [debouncedQuery, stockFilter],
+    [listQuery, page],
   );
 
+  const ledgerRequestId = useRef(0);
   const fetchLedger = useCallback(async () => {
+    const id = ++ledgerRequestId.current;
     setLedgerLoading(true);
     setLedgerError(null);
     try {
-      const res = await inventoryService.getMovements(100);
+      const res = await inventoryService.getMovementsPage({
+        page: ledgerPage,
+        limit: PAGE_SIZE,
+        search: debouncedLedgerSearch || undefined,
+      });
+      if (id !== ledgerRequestId.current) return;
       const items = Array.isArray(res?.data?.items) ? res.data.items : [];
+      const p = res?.data?.pagination;
+      if (items.length === 0 && ledgerPage > 1 && p && p.totalPages < ledgerPage) {
+        setLedgerPage(Math.max(1, p.totalPages));
+        return;
+      }
+      setLedgerTotalPages(Math.max(1, p?.totalPages ?? 1));
+      setLedgerTotal(p?.total ?? res?.data?.total ?? items.length);
       setLedger(
         items.map((m) => ({
           ...m,
@@ -121,14 +172,15 @@ export function InventoryManager() {
         })),
       );
     } catch (err: unknown) {
+      if (id !== ledgerRequestId.current) return;
       console.error('Failed to fetch stock movements:', err);
       setLedger([]);
       setLedgerError(asApiError(err).message || 'Failed to load stock movements');
       toast.error(asApiError(err).message || 'Failed to load stock movements');
     } finally {
-      setLedgerLoading(false);
+      if (id === ledgerRequestId.current) setLedgerLoading(false);
     }
-  }, []);
+  }, [ledgerPage, debouncedLedgerSearch]);
 
   useEffect(() => {
     fetchInventory();
@@ -199,25 +251,13 @@ export function InventoryManager() {
         });
       }
 
-      const movement = res?.data?.movement;
-      if (movement) {
-        const entry: StockMovementItem = {
-          id: movement.id,
-          at: movement.createdAt,
-          sku: target.vid,
-          product: target.label,
-          change: movement.change,
-          stockAfter: movement.stockAfter,
-          stockBefore: movement.stockBefore,
-          reason: mapMovementReason(movement.reason) || reason,
-          by: movement.by || actor || 'Store Owner',
-          ref: movement.ref,
-          note: movement.note,
-          variantId: movement.variantId,
-        };
-        setLedger((prev) => [entry, ...prev.filter((m) => m.id !== entry.id)]);
-      } else if (tab === 'ledger') {
-        await fetchLedger();
+      // The ledger is paginated on the server: reload it (newest first)
+      if (tab === 'ledger') {
+        if (ledgerPage === 1) {
+          await fetchLedger();
+        } else {
+          setLedgerPage(1);
+        }
       }
 
       toast.success(
@@ -258,8 +298,19 @@ export function InventoryManager() {
               action="export"
               variant="secondary"
               size="sm"
-              disabled={!items.length}
-              onClick={() => {
+              disabled={!items.length || exporting}
+              onClick={async () => {
+                // Export every matching row, not just the visible page
+                setExporting(true);
+                let exportItems: InventoryVariantItem[] = [];
+                try {
+                  exportItems = await inventoryService.getAllVariants(listQuery);
+                } catch (err: unknown) {
+                  toast.error(asApiError(err).message || 'Failed to export inventory');
+                  return;
+                } finally {
+                  setExporting(false);
+                }
                 const headers = [
                   'Product',
                   'SKU',
@@ -271,7 +322,7 @@ export function InventoryManager() {
                   'Low threshold',
                 ];
                 const csvRows = [headers.join(',')];
-                for (const v of items) {
+                for (const v of exportItems) {
                   const available = Math.max(0, (v.stock || 0) - (v.reserved || 0));
                   csvRows.push(
                     [
@@ -297,7 +348,7 @@ export function InventoryManager() {
                 link.click();
                 document.body.removeChild(link);
                 URL.revokeObjectURL(url);
-                toast.success(`Exported ${items.length} variants`);
+                toast.success(`Exported ${exportItems.length} variants`);
               }}
             >
               <Download className="h-4 w-4" aria-hidden /> Export
@@ -336,21 +387,52 @@ export function InventoryManager() {
               items={items}
               loading={loading}
               totalCount={inventoryData?.pagination.total ?? items.length}
-              currentPage={inventoryData?.pagination.page ?? 1}
+              currentPage={page}
               totalPages={inventoryData?.pagination.totalPages ?? 1}
               searchQuery={searchQuery}
               stockFilter={stockFilter}
               onAdjustClick={handleOpenAdjust}
+              pageSize={inventoryData?.pagination.limit ?? PAGE_SIZE}
+              onPageChange={setPage}
             />
           </>
         )}
 
         {tab === 'ledger' && (
-          <InventoryLedgerTable
-            movements={ledger}
-            loading={ledgerLoading}
-            error={ledgerError}
-          />
+          <>
+            <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
+              <div className="relative w-full sm:w-auto sm:min-w-[200px] flex-1">
+                <Search
+                  className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                  aria-hidden
+                />
+                <input
+                  value={ledgerSearch}
+                  onChange={(e) => setLedgerSearch(e.target.value)}
+                  placeholder="Search SKU, product, reference, note or staff…"
+                  aria-label="Search stock movements"
+                  className="h-9 w-full rounded-md border border-line-strong bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-ink-muted focus:border-clay focus:outline-none"
+                />
+              </div>
+            </div>
+            <InventoryLedgerTable
+              movements={ledger}
+              loading={ledgerLoading}
+              error={ledgerError}
+              searchQuery={debouncedLedgerSearch}
+            />
+            {!ledgerError && ledgerTotalPages > 1 && (
+              <Pagination
+                className="border-t border-line px-4 pt-3 pb-3"
+                currentPage={ledgerPage}
+                totalPages={ledgerTotalPages}
+                totalItems={ledgerTotal}
+                pageSize={PAGE_SIZE}
+                itemLabel="movements"
+                onPageChange={setLedgerPage}
+              />
+            )}
+          </>
         )}
       </div>
 

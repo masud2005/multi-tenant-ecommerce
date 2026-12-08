@@ -2,7 +2,7 @@
 
 
 import { asApiError } from '@/lib/api-error';
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   Mail,
@@ -23,6 +23,9 @@ import { Badge } from '@/components/ui/Badge';
 import { Switch } from '@/components/ui/Switch';
 import { Button } from '@/components/ui/button';
 import { formatDateTime } from '@/utils/format';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import type { PaginatedMeta } from '@/types';
 import {
   NotificationTemplate,
   NotificationChannel,
@@ -33,6 +36,16 @@ import {
   NotificationItem,
   NotificationTemplateDto,
 } from '@/services/notification-service';
+
+const LOGS_PAGE_SIZE = 25;
+
+const LOG_TYPE_OPTIONS = [
+  { value: 'all', label: 'All types' },
+  { value: 'ORDER', label: 'Orders' },
+  { value: 'INVENTORY', label: 'Inventory' },
+  { value: 'PAYMENT', label: 'Payments' },
+  { value: 'SYSTEM', label: 'System' },
+] as const;
 
 type FilterGroup =
   | 'All'
@@ -100,22 +113,81 @@ export default function AdminNotificationsPage() {
     }
   }, [activeTab, fetchTemplates]);
 
+  // Notification activity: search, filters and paging run on the server
+  const [logsPage, setLogsPage] = useState(1);
+  const [logsMeta, setLogsMeta] = useState<PaginatedMeta | null>(null);
+  const [logsTypeCounts, setLogsTypeCounts] = useState<Record<string, number> | null>(null);
+  const [logsSearch, setLogsSearch] = useState('');
+  const [logsType, setLogsType] = useState('all');
+  const debouncedLogsSearch = useDebouncedValue(logsSearch.trim(), 350);
+
+  const logsQuery = useMemo(
+    () => ({
+      unreadOnly: logsUnreadOnly ? true : undefined,
+      type: logsType === 'all' ? undefined : logsType,
+      search: debouncedLogsSearch || undefined,
+    }),
+    [logsUnreadOnly, logsType, debouncedLogsSearch],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevLogsQuery, setPrevLogsQuery] = useState(logsQuery);
+  if (prevLogsQuery !== logsQuery) {
+    setPrevLogsQuery(logsQuery);
+    setLogsPage(1);
+  }
+
+  // Known types plus any other type the server reports a count for
+  const logTypeOptions = useMemo(() => {
+    const options: { value: string; label: string }[] = [...LOG_TYPE_OPTIONS];
+    const known = new Set(options.map((o) => o.value));
+    for (const key of Object.keys(logsTypeCounts ?? {})) {
+      if (!known.has(key)) options.push({ value: key, label: key });
+    }
+    if (!options.some((o) => o.value === logsType)) {
+      options.push({ value: logsType, label: logsType });
+    }
+    return options;
+  }, [logsTypeCounts, logsType]);
+
+  const logsRequestId = useRef(0);
   const fetchRealLogs = useCallback(async () => {
+    const id = ++logsRequestId.current;
     setLogsLoading(true);
     try {
       const res = await notificationService.getNotifications({
-        limit: 50,
-        unreadOnly: logsUnreadOnly ? true : undefined,
+        ...logsQuery,
+        page: logsPage,
+        limit: LOGS_PAGE_SIZE,
       });
+      if (id !== logsRequestId.current) return; // a newer request is in flight
+      const meta = res.meta;
+      // Page beyond the end: step back
+      if ((res.items || []).length === 0 && logsPage > 1 && meta && meta.totalPages < logsPage) {
+        setLogsPage(Math.max(1, meta.totalPages));
+        return;
+      }
       setRealLogs(res.items || []);
+      if (meta) {
+        setLogsMeta({
+          total: meta.total,
+          page: meta.page,
+          limit: meta.limit,
+          totalPages: meta.totalPages,
+          hasNextPage: meta.hasNextPage ?? meta.page < meta.totalPages,
+          hasPreviousPage: meta.hasPreviousPage ?? meta.page > 1,
+        });
+        setLogsTypeCounts(meta.typeCounts ?? null);
+      }
     } catch (err) {
+      if (id !== logsRequestId.current) return;
       console.error('Failed to load notification logs:', err);
       setRealLogs([]);
       toast.error('Failed to load notification logs');
     } finally {
-      setLogsLoading(false);
+      if (id === logsRequestId.current) setLogsLoading(false);
     }
-  }, [logsUnreadOnly]);
+  }, [logsQuery, logsPage]);
 
   useEffect(() => {
     if (activeTab === 'logs') {
@@ -449,8 +521,42 @@ export default function AdminNotificationsPage() {
               </div>
 
               <span className="text-xs text-ink-muted">
-                Showing {realLogs.length} recent live database notification records
+                {logsMeta
+                  ? `${logsMeta.total} notification record${logsMeta.total === 1 ? '' : 's'}`
+                  : `Showing ${realLogs.length} live database notification records`}
               </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-muted" />
+                <input
+                  type="text"
+                  value={logsSearch}
+                  onChange={(e) => setLogsSearch(e.target.value)}
+                  placeholder="Search title or message..."
+                  aria-label="Search notifications"
+                  className="w-full pl-9 pr-4 py-2 rounded-lg border border-line bg-surface text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-clay/20 focus:border-clay"
+                />
+              </div>
+              <select
+                aria-label="Notification type"
+                value={logsType}
+                onChange={(e) => setLogsType(e.target.value)}
+                className="h-9 w-full sm:w-auto rounded-lg border border-line bg-surface px-2.5 text-sm text-ink focus:outline-none"
+              >
+                {logTypeOptions.map((opt) => {
+                  const count = logsTypeCounts
+                    ? (logsTypeCounts[opt.value] ?? 0)
+                    : undefined;
+                  return (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                      {count !== undefined ? ` (${count})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
 
             <Panel className="overflow-hidden border-line bg-surface">
@@ -551,6 +657,17 @@ export default function AdminNotificationsPage() {
                   </tbody>
                 </table>
               </div>
+              {logsMeta && logsMeta.totalPages > 1 && (
+                <Pagination
+                  className="border-t border-line px-4 pt-3 pb-3"
+                  currentPage={logsPage}
+                  totalPages={logsMeta.totalPages}
+                  totalItems={logsMeta.total}
+                  pageSize={logsMeta.limit}
+                  itemLabel="notifications"
+                  onPageChange={setLogsPage}
+                />
+              )}
             </Panel>
           </div>
         )}

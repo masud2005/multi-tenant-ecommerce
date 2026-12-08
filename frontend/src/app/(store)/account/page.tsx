@@ -32,6 +32,7 @@ type AccountCard = {
 export default function AccountDashboardPage() {
   const {
     orders,
+    ordersTotal,
     wishlist,
     wishlistProducts,
     addresses,
@@ -63,6 +64,7 @@ export default function AccountDashboardPage() {
   }, [loadReturns]);
 
   const mine = orders;
+  const totalOrders = ordersTotal ?? mine.length;
   const activeOrder = mine.find((o) =>
     ['confirmed', 'processing', 'packed', 'shipped', 'out_for_delivery'].includes(
       o.status
@@ -81,7 +83,7 @@ export default function AccountDashboardPage() {
       description: 'Track, invoice, reorder, or start a return',
       href: '/account/orders',
       icon: PackageIcon,
-      meta: mine.length > 0 ? `${mine.length} order${mine.length === 1 ? '' : 's'}` : undefined,
+      meta: totalOrders > 0 ? `${totalOrders} order${totalOrders === 1 ? '' : 's'}` : undefined,
     },
     {
       title: 'Addresses',

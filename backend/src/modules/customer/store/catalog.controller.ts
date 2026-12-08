@@ -40,6 +40,13 @@ export class CatalogController {
     );
   }
 
+  // Filter panel counts for the same query params as GET products
+  @Get('products/facets')
+  @Header('Cache-Control', 'no-store')
+  productFacets(@Req() request: StoreRequest, @Query() query: QueryProductDto) {
+    return this.products.facets(query, this.tenant(request), true);
+  }
+
   @Get('products/:slug')
   @Header('Cache-Control', 'no-store')
   getProduct(@Param('slug') slug: string, @Req() request: StoreRequest) {

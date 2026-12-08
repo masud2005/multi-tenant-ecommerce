@@ -1,6 +1,6 @@
 // Customer Wishlist Service - Communicates with /wishlist backend endpoints
 import { apiClient } from './api-client';
-import type { ApiResponse } from '@/types';
+import type { ApiResponse, PaginatedMeta } from '@/types';
 
 export interface WishlistProductImage {
   id: string;
@@ -72,7 +72,7 @@ export const wishlistService = {
    */
   async getWishlist(
     params?: QueryWishlistParams,
-  ): Promise<ApiResponse<WishlistItemResponse[]>> {
+  ): Promise<ApiResponse<WishlistItemResponse[]> & { meta?: PaginatedMeta }> {
     const query = new URLSearchParams();
     if (params?.page) query.append('page', String(params.page));
     if (params?.limit) query.append('limit', String(params.limit));
@@ -81,7 +81,17 @@ export const wishlistService = {
     const queryString = query.toString();
     const endpoint = queryString ? `/wishlist?${queryString}` : '/wishlist';
 
-    return await apiClient.get<ApiResponse<WishlistItemResponse[]>>(endpoint);
+    return await apiClient.get<ApiResponse<WishlistItemResponse[]> & { meta?: PaginatedMeta }>(
+      endpoint,
+    );
+  },
+
+  /**
+   * Every product id in the wishlist (for heart icons); the items themselves are paginated
+   */
+  async getWishlistIds(tenantId?: string): Promise<ApiResponse<string[]>> {
+    const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+    return await apiClient.get<ApiResponse<string[]>>(`/wishlist/ids${qs}`);
   },
 
   /**

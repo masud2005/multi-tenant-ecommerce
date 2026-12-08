@@ -7,7 +7,7 @@ import { getAuthToken } from '@/services/auth/auth.storage';
 import type { Product } from '@/types/commerce';
 import type { User } from './types';
 
-function mapWishlistProductToDomain(item: WishlistItemResponse): Product {
+export function mapWishlistProductToDomain(item: WishlistItemResponse): Product {
   const p = item.product;
   const imageUrls = Array.isArray(p.images)
     ? p.images.map((image) => image.url).filter((url) => Boolean(url?.trim()))
@@ -96,13 +96,17 @@ export function useStoreWishlist(user: User | null) {
     setIsWishlistLoading(true);
     setWishlistLoadError(false);
     try {
-      const res = await wishlistService.getWishlist();
+      // All wished ids (hearts) + the first page of items (previews)
+      const [res, idsRes] = await Promise.all([
+        wishlistService.getWishlist({ page: 1, limit: 20 }),
+        wishlistService.getWishlistIds().catch(() => null),
+      ]);
       if (!Array.isArray(res?.data)) {
         throw new Error('Wishlist response did not contain an item list');
       }
-      const dbWishlistIds = res.data
-        .map((item) => item.product?.id)
-        .filter(Boolean) as string[];
+      const dbWishlistIds = Array.isArray(idsRes?.data)
+        ? idsRes.data
+        : (res.data.map((item) => item.product?.id).filter(Boolean) as string[]);
       const dbProducts = res.data
         .filter((item) => item.product?.id)
         .map((item) => mapWishlistProductToDomain(item));

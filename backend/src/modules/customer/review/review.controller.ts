@@ -71,10 +71,15 @@ export class ReviewController {
   async getMyReviews(
     @CurrentUser() user?: AuthUser,
     @Headers('x-tenant-id') tenantHeader?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
     const tenantId = tenantHeader || user?.tenantId;
     const userId = user?.id || user?.sub;
-    return this.reviewService.getMyReviews(tenantId, userId);
+    return this.reviewService.getMyReviews(tenantId, userId, {
+      page: page !== undefined ? Number(page) : undefined,
+      limit: limit !== undefined ? Number(limit) : undefined,
+    });
   }
 
   @Get('reviews')

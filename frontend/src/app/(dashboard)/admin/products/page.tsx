@@ -18,6 +18,8 @@ import {
   ExternalLink,
   Copy,
   Trash2,
+  ArrowUpDown,
+  Check,
 } from 'lucide-react';
 import { PageHeader } from '@/components/dashboard/shared/PageHeader';
 import { DataTable, type Column } from '@/components/dashboard/shared/DataTable';
@@ -26,13 +28,29 @@ import { GuardedButton } from '@/components/dashboard/shared/GuardedButton';
 import { Tabs } from '@/components/ui/Tabs';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { Pagination } from '@/components/ui/Pagination';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { ConfirmDeleteDialog } from '@/components/ui/ConfirmDeleteDialog';
+import { ProductArrangeList } from '@/components/dashboard/admin/products/ProductArrangeList';
+import { useReorderSaver } from '@/hooks/useReorderSaver';
+import { applySubsetOrder } from '@/lib/reorder';
 import { productPrice, productStock, LOW_STOCK_THRESHOLD } from '@/utils/pricing';
 import { formatBDT } from '@/utils/format';
 import type { Product, ProductStatus } from '@/types';
 import { productService, categoryService, CategoryResponseData } from '@/services';
+import type { ProductListQuery, ProductStatusCounts } from '@/services/product-service';
+import type { PaginatedMeta } from '@/types';
 
 type Tab = 'all' | ProductStatus;
+const PAGE_SIZE = 25;
 const statusTone = { published: 'success', draft: 'neutral', archived: 'warning' } as const;
+
+const PRODUCT_DELETE_CONSEQUENCES = [
+  'All variants, images, inventory and reviews will be deleted.',
+  'It will be removed from collections, carts and wishlists.',
+  'Past orders keep their item details (title, SKU, price).',
+  'Tip: use Archive instead if you only want to hide it from the store.',
+];
 
 function ProductRowActionMenu({
   product,
@@ -59,17 +77,20 @@ function ProductRowActionMenu({
     };
   }, [isOpen]);
 
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+
   const handleDelete = async () => {
-    setIsOpen(false);
-    if (!window.confirm(`Are you sure you want to delete "${product.title}"? This action cannot be undone.`)) {
-      return;
-    }
+    setIsDeleting(true);
     try {
       await productService.deleteProduct(product.id);
-      toast.success(`"${product.title}" deleted successfully`);
+      toast.success(`"${product.title}" has been permanently deleted`);
+      setConfirmOpen(false);
       onRefresh();
     } catch (err: unknown) {
       toast.error(asApiError(err).message || 'Failed to delete product');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -128,7 +149,10 @@ function ProductRowActionMenu({
 
           <button
             type="button"
-            onClick={handleDelete}
+            onClick={() => {
+              setIsOpen(false);
+              setConfirmOpen(true);
+            }}
             className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-danger transition-colors hover:bg-danger/10 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5 text-danger" />
@@ -136,6 +160,16 @@ function ProductRowActionMenu({
           </button>
         </div>
       )}
+
+      <ConfirmDeleteDialog
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        onConfirm={handleDelete}
+        loading={isDeleting}
+        entityLabel="product"
+        entityName={product.title}
+        consequences={PRODUCT_DELETE_CONSEQUENCES}
+      />
     </div>
   );
 }
@@ -147,40 +181,85 @@ export default function AdminProductsPage() {
   const [cat, setCat] = useState('all');
   const [stock, setStock] = useState<'all' | 'low' | 'out'>('all');
   const [selected, setSelected] = useState<string[]>([]);
+  const [page, setPage] = useState(1);
+  const search = useDebouncedValue(q.trim(), 350);
 
-  // Live Database States
+  // Live Database States (one server page at a time)
   const [liveProducts, setLiveProducts] = useState<Product[]>([]);
+  const [meta, setMeta] = useState<PaginatedMeta | null>(null);
+  const [statusCounts, setStatusCounts] = useState<ProductStatusCounts | null>(null);
   const [dbCategories, setDbCategories] = useState<CategoryResponseData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
 
-  // Fetch Products & Categories from Backend
+  // Filters are applied on the server; this is the query for the current view
+  const listQuery = useMemo<ProductListQuery>(
+    () => ({
+      status: tab,
+      search: search || undefined,
+      category: cat,
+      stock: stock === 'all' ? undefined : stock,
+    }),
+    [tab, search, cat, stock],
+  );
+
+  // Any filter change starts again from page 1 (reset during render: no extra request)
+  const [prevQuery, setPrevQuery] = useState(listQuery);
+  if (prevQuery !== listQuery) {
+    setPrevQuery(listQuery);
+    setPage(1);
+    setSelected([]);
+  }
+
+  useEffect(() => {
+    categoryService
+      .getCategories()
+      .then((res) => {
+        if (res?.data) setDbCategories(res.data);
+      })
+      .catch(() => {});
+  }, []);
+
+  const requestId = useRef(0);
   const loadData = useCallback(async () => {
+    const id = ++requestId.current;
     setIsLoading(true);
     try {
-      const [prods, catRes] = await Promise.allSettled([
-        productService.getProducts(),
-        categoryService.getCategories(),
-      ]);
-
-      if (prods.status === 'fulfilled') {
-        setLiveProducts(prods.value);
-        setLoadError(false);
-      } else {
-        console.error('Failed to load products from database:', prods.reason);
-        setLoadError(true);
+      const res = await productService.listProducts({ ...listQuery, page, limit: PAGE_SIZE });
+      if (id !== requestId.current) return; // a newer request is in flight
+      // Page beyond the end (e.g. after deleting the last items): step back
+      if (res.items.length === 0 && page > 1 && res.meta.totalPages < page) {
+        setPage(Math.max(1, res.meta.totalPages));
+        return;
       }
-      if (catRes.status === 'fulfilled' && catRes.value?.data) {
-        setDbCategories(catRes.value.data);
-      }
+      setLiveProducts(res.items);
+      setMeta(res.meta);
+      if (res.statusCounts) setStatusCounts(res.statusCounts);
+      setLoadError(false);
+    } catch (err) {
+      if (id !== requestId.current) return;
+      console.error('Failed to load products from database:', err);
+      setLoadError(true);
     } finally {
-      setIsLoading(false);
+      if (id === requestId.current) setIsLoading(false);
     }
-  }, []);
+  }, [listQuery, page]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Drag & drop arrange mode: products load in their manual order
+  const [arrangeMode, setArrangeMode] = useState(false);
+  const { saveOrder, isSaving: isSavingOrder } = useReorderSaver({
+    save: productService.reorderProducts,
+    onError: loadData,
+    label: 'Product',
+  });
+  const handleReorder = (orderedIds: string[]) => {
+    setLiveProducts((prev) => applySubsetOrder(prev, orderedIds, (p) => p.id));
+    saveOrder(orderedIds);
+  };
 
   const products = liveProducts;
 
@@ -193,41 +272,8 @@ export default function AdminProductsPage() {
     return [];
   }, [dbCategories]);
 
-  const rows = useMemo(
-    () =>
-      products.filter((p) => {
-        const s = productStock(p);
-        const pCat = (p.category || '').toLowerCase();
-        const catFilter = cat.toLowerCase();
-
-        const matchesCat =
-          catFilter === 'all' ||
-          pCat === catFilter ||
-          categoryFilterOptions.some(
-            (c) =>
-              c.key.toLowerCase() === catFilter &&
-              (pCat === c.key.toLowerCase() || pCat === c.name.toLowerCase())
-          );
-
-        const matchesTab =
-          tab === 'all' || (p.status || '').toLowerCase() === tab.toLowerCase();
-
-        const matchesStock =
-          stock === 'all' ||
-          (stock === 'out'
-            ? s === 0 && !p.preorder
-            : s > 0 && s <= LOW_STOCK_THRESHOLD * 2);
-
-        const matchesSearch =
-          !q ||
-          `${p.title} ${p.variants?.map((v) => v.sku).join(' ') || ''} ${p.brand}`
-            .toLowerCase()
-            .includes(q.toLowerCase());
-
-        return matchesCat && matchesTab && matchesStock && matchesSearch;
-      }),
-    [products, tab, cat, stock, q, categoryFilterOptions]
-  );
+  const rows = products;
+  const totalProducts = statusCounts?.all ?? meta?.total ?? products.length;
 
   const bulk = async (status: ProductStatus) => {
     try {
@@ -243,6 +289,42 @@ export default function AdminProductsPage() {
     } catch (err: unknown) {
       toast.error(asApiError(err).message || 'Failed to update selected products');
       loadData();
+    }
+  };
+
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+
+  // Permanently delete all selected products; keeps the failed ones selected
+  const handleBulkDelete = async () => {
+    setIsBulkDeleting(true);
+    try {
+      const ids = [...selected];
+      const results = await Promise.allSettled(ids.map((id) => productService.deleteProduct(id)));
+      const failedIds = ids.filter((_, i) => results[i].status === 'rejected');
+      const deletedCount = ids.length - failedIds.length;
+
+      if (deletedCount > 0) {
+        toast.success(
+          `${deletedCount} product${deletedCount === 1 ? '' : 's'} permanently deleted`
+        );
+      }
+      if (failedIds.length > 0) {
+        const firstError = results.find((r) => r.status === 'rejected') as
+          | PromiseRejectedResult
+          | undefined;
+        toast.error(
+          `${failedIds.length} product${failedIds.length === 1 ? '' : 's'} could not be deleted: ${
+            asApiError(firstError?.reason).message || 'Unknown error'
+          }`
+        );
+      }
+
+      setSelected(failedIds);
+      setBulkDeleteOpen(false);
+      loadData();
+    } finally {
+      setIsBulkDeleting(false);
     }
   };
 
@@ -360,10 +442,7 @@ export default function AdminProductsPage() {
     <div className="w-full space-y-6">
       <PageHeader
         title="Products"
-        description={`${products.length} products · ${products.reduce(
-          (s, p) => s + (p.variants?.length || 0),
-          0
-        )} variants`}
+        description={`${totalProducts} product${totalProducts === 1 ? '' : 's'}`}
         actions={
           <>
             <button
@@ -378,6 +457,27 @@ export default function AdminProductsPage() {
             </button>
             <GuardedButton
               module="products"
+              action="update"
+              variant={arrangeMode ? 'primary' : 'secondary'}
+              size="sm"
+              disabled={isLoading || rows.length < 2}
+              onClick={() => {
+                setSelected([]);
+                setArrangeMode((v) => !v);
+              }}
+            >
+              {arrangeMode ? (
+                <>
+                  <Check className="h-4 w-4" aria-hidden /> Done arranging
+                </>
+              ) : (
+                <>
+                  <ArrowUpDown className="h-4 w-4" aria-hidden /> Arrange order
+                </>
+              )}
+            </GuardedButton>
+            <GuardedButton
+              module="products"
               action="create"
               variant="secondary"
               size="sm"
@@ -390,8 +490,20 @@ export default function AdminProductsPage() {
               action="export"
               variant="secondary"
               size="sm"
-              disabled={rows.length === 0}
-              onClick={() => {
+              disabled={!meta?.total}
+              onClick={async () => {
+                // Export every product matching the current filters, not just this page
+                const exportRows: Product[] = [];
+                try {
+                  for (let p = 1; p <= 500; p++) {
+                    const res = await productService.listProducts({ ...listQuery, page: p, limit: 100 });
+                    exportRows.push(...res.items);
+                    if (!res.meta.hasNextPage || res.items.length === 0) break;
+                  }
+                } catch (err: unknown) {
+                  toast.error(asApiError(err).message || 'Failed to export products');
+                  return;
+                }
                 const headers = [
                   'Title',
                   'Status',
@@ -403,7 +515,7 @@ export default function AdminProductsPage() {
                   'Sold',
                 ];
                 const csvRows = [headers.join(',')];
-                for (const p of rows) {
+                for (const p of exportRows) {
                   const skus = (p.variants || []).map((v) => v.sku).filter(Boolean).join('; ');
                   csvRows.push(
                     [
@@ -429,7 +541,7 @@ export default function AdminProductsPage() {
                 link.click();
                 document.body.removeChild(link);
                 URL.revokeObjectURL(url);
-                toast.success(`Exported ${rows.length} products`);
+                toast.success(`Exported ${exportRows.length} products`);
               }}
             >
               <Download className="h-4 w-4" aria-hidden /> Export
@@ -450,22 +562,10 @@ export default function AdminProductsPage() {
               setSelected([]);
             }}
             tabs={[
-              { value: 'all', label: 'All', count: products.length },
-              {
-                value: 'published',
-                label: 'Published',
-                count: products.filter((p) => p.status === 'published').length,
-              },
-              {
-                value: 'draft',
-                label: 'Draft',
-                count: products.filter((p) => p.status === 'draft').length,
-              },
-              {
-                value: 'archived',
-                label: 'Archived',
-                count: products.filter((p) => p.status === 'archived').length,
-              },
+              { value: 'all', label: 'All', count: statusCounts?.all },
+              { value: 'published', label: 'Published', count: statusCounts?.PUBLISHED },
+              { value: 'draft', label: 'Draft', count: statusCounts?.DRAFT },
+              { value: 'archived', label: 'Archived', count: statusCounts?.ARCHIVED },
             ]}
           />
         </div>
@@ -509,11 +609,18 @@ export default function AdminProductsPage() {
           </select>
         </div>
 
-        {isLoading ? (
+        {isLoading && rows.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-ink-muted gap-2">
             <Loader2 className="h-6 w-6 animate-spin text-clay" />
             <p className="text-xs">Loading products from database...</p>
           </div>
+        ) : arrangeMode ? (
+          <ProductArrangeList
+            products={rows}
+            isFiltered={(meta?.total ?? rows.length) !== rows.length || listQuery.status !== 'all' || !!listQuery.search || listQuery.category !== 'all' || !!listQuery.stock}
+            isSaving={isSavingOrder}
+            onReorder={handleReorder}
+          />
         ) : (
           <DataTable
             columns={columns}
@@ -556,31 +663,43 @@ export default function AdminProductsPage() {
             )}
           />
         )}
+
+        {meta && meta.totalPages > 1 && (
+          <Pagination
+            className="border-t border-line px-4 pt-3 pb-3"
+            currentPage={page}
+            totalPages={meta.totalPages}
+            totalItems={meta.total}
+            pageSize={meta.limit}
+            onPageChange={(p) => {
+              setSelected([]);
+              setPage(p);
+            }}
+          />
+        )}
       </div>
 
-      <BulkBar count={selected.length} onClear={() => setSelected([])}>
+      <BulkBar count={arrangeMode ? 0 : selected.length} onClear={() => setSelected([])}>
         <button onClick={() => bulk('published')}>Publish</button>
         <button onClick={() => bulk('draft')}>Set as draft</button>
         <button onClick={() => bulk('archived')}>Archive</button>
         <button
-          onClick={async () => {
-            if (window.confirm(`Are you sure you want to delete ${selected.length} selected products?`)) {
-              try {
-                await Promise.all(selected.map((id) => productService.deleteProduct(id)));
-                toast.success(`${selected.length} products deleted successfully`);
-                setSelected([]);
-                loadData();
-              } catch (err: unknown) {
-                toast.error(asApiError(err).message || 'Failed to delete some products');
-                loadData();
-              }
-            }
-          }}
+          onClick={() => setBulkDeleteOpen(true)}
           className="text-danger hover:text-danger/80"
         >
           Delete ({selected.length})
         </button>
       </BulkBar>
+
+      <ConfirmDeleteDialog
+        open={bulkDeleteOpen}
+        onClose={() => setBulkDeleteOpen(false)}
+        onConfirm={handleBulkDelete}
+        loading={isBulkDeleting}
+        entityLabel={selected.length === 1 ? 'product' : 'products'}
+        entityName={`${selected.length} selected product${selected.length === 1 ? '' : 's'}`}
+        consequences={PRODUCT_DELETE_CONSEQUENCES}
+      />
     </div>
   );
 }

@@ -78,7 +78,9 @@ export class DiscountService {
     // Determine initial status based on start/end dates
     let initialStatus = dto.status ?? DiscountStatus.ACTIVE;
     const now = new Date();
-    if (startsAt > now) {
+    if (initialStatus === DiscountStatus.DISABLED) {
+      // Explicitly disabled by the owner: keep it off regardless of dates
+    } else if (startsAt > now) {
       initialStatus = DiscountStatus.SCHEDULED;
     } else if (endsAt && endsAt < now) {
       initialStatus = DiscountStatus.EXPIRED;
@@ -110,51 +112,106 @@ export class DiscountService {
     return ResponseHelper.created(discount, 'Discount created successfully');
   }
 
-  // 2. Get all discounts with pagination, search, and status filtering
+  // 2. Get all discounts with pagination, search, and status filtering.
+  // meta also carries tab counts (statusCounts: honour search / type, ignore
+  // the status tab) and store-wide summary figures for the metric cards.
   async findAll(query: DiscountQueryDto, tenantId?: string) {
     const targetTenantId = await this.resolveTenantId(tenantId);
 
     const page = Number(query.page) || 1;
-    const limit = Number(query.limit) || 20;
+    const limit = Math.min(Number(query.limit) || 20, 100);
     const skip = (page - 1) * limit;
 
-    const where: Prisma.DiscountWhereInput = {
+    const scope: Prisma.DiscountWhereInput = {
       tenantId: targetTenantId,
       deletedAt: null,
     };
 
-    if (query.status) {
-      where.status = query.status;
-    }
+    // Search + type: shared by the list and the status tab counts
+    const base: Prisma.DiscountWhereInput = { ...scope };
 
     if (query.type) {
-      where.type = query.type;
+      base.type = query.type;
     }
 
     if (query.search && query.search.trim()) {
       const s = query.search.trim();
-      where.OR = [
+      base.OR = [
         { code: { contains: s, mode: 'insensitive' } },
         { title: { contains: s, mode: 'insensitive' } },
       ];
     }
 
-    const [total, items] = await Promise.all([
+    const where: Prisma.DiscountWhereInput = { ...base };
+    if (query.status) {
+      where.status = query.status;
+    }
+
+    const [total, items, grouped, storeCounts, usage, savings] = await Promise.all([
       this.prisma.discount.count({ where }),
       this.prisma.discount.findMany({
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         include: {
           _count: {
             select: { redemptions: true },
           },
         },
       }),
+      this.prisma.discount.groupBy({
+        by: ['status'],
+        where: base,
+        _count: { _all: true },
+      }),
+      // Store-wide figures (not affected by search / filters)
+      this.prisma.discount.groupBy({
+        by: ['status'],
+        where: scope,
+        _count: { _all: true },
+      }),
+      this.prisma.discount.aggregate({
+        where: scope,
+        _sum: { usedCount: true },
+      }),
+      this.prisma.discountRedemption.aggregate({
+        where: {
+          tenantId: targetTenantId,
+          discount: { deletedAt: null },
+        },
+        _sum: { discountedAmount: true },
+      }),
     ]);
 
-    const meta = ResponseHelper.buildPaginationMeta(total, page, limit);
+    const statusCounts: Record<string, number> = {
+      all: 0,
+      ACTIVE: 0,
+      SCHEDULED: 0,
+      EXPIRED: 0,
+      DISABLED: 0,
+    };
+    for (const g of grouped) {
+      statusCounts[g.status] = g._count._all;
+      statusCounts.all += g._count._all;
+    }
+
+    const countOf = (s: DiscountStatus) =>
+      storeCounts.find((g) => g.status === s)?._count._all ?? 0;
+
+    const summary = {
+      activeCount: countOf(DiscountStatus.ACTIVE),
+      scheduledCount: countOf(DiscountStatus.SCHEDULED),
+      totalRedemptions: usage._sum.usedCount ?? 0,
+      totalSavings: Number(savings._sum.discountedAmount ?? 0),
+    };
+
+    // Extra keys ride along in meta (backward compatible: data stays an array)
+    const meta = {
+      ...ResponseHelper.buildPaginationMeta(total, page, limit),
+      statusCounts,
+      summary,
+    };
     return ResponseHelper.paginated(
       items,
       meta,
@@ -373,6 +430,15 @@ export class DiscountService {
       throw new BadRequestException('End date must be after start date.');
     }
 
+    // Re-enabling (ACTIVE) follows the dates: a future start stays SCHEDULED,
+    // a past end is EXPIRED. DISABLED is always kept as chosen.
+    let nextStatus = dto.status;
+    if (nextStatus === DiscountStatus.ACTIVE) {
+      const now = new Date();
+      if (startsAt > now) nextStatus = DiscountStatus.SCHEDULED;
+      else if (endsAt && endsAt < now) nextStatus = DiscountStatus.EXPIRED;
+    }
+
     const updated = await this.prisma.discount.update({
       where: { id: discount.id },
       data: {
@@ -380,7 +446,7 @@ export class DiscountService {
         title: dto.title !== undefined ? dto.title.trim() : undefined,
         type: dto.type !== undefined ? dto.type : undefined,
         method: dto.method !== undefined ? dto.method : undefined,
-        status: dto.status !== undefined ? dto.status : undefined,
+        status: nextStatus,
         value: dto.value !== undefined ? dto.value : undefined,
         minSubtotal:
           dto.minSubtotal !== undefined ? dto.minSubtotal : undefined,

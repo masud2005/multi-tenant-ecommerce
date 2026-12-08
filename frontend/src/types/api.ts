@@ -25,7 +25,7 @@ export interface PaginatedMeta {
   limit: number;
   totalPages: number;
   hasNextPage: boolean;
-  hasPrevPage: boolean;
+  hasPreviousPage: boolean;
 }
 
 export interface PaginatedResponse<T = unknown> {

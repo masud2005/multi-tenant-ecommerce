@@ -72,7 +72,15 @@ interface ReviewableProductRaw {
   salePrice?: number | string | null;
 }
 
+/** Reply-tab counters for the owner list (current filters, ignoring the tab) */
+export interface OwnerReviewTabCounts {
+  all: number;
+  pending: number;
+  replied: number;
+}
+
 interface BackendReviewPage {
+  counts?: OwnerReviewTabCounts;
   reviews?: BackendReview[];
   stats?: ProductReviewsResponse['stats'];
   pagination?: ProductReviewsResponse['pagination'];
@@ -170,6 +178,8 @@ export const reviewService = {
     if (query.limit) params.set('limit', String(query.limit));
     if (query.rating) params.set('rating', String(query.rating));
     if (query.withPhotosOnly) params.set('withPhotosOnly', 'true');
+    if (query.ratings?.length) params.set('ratings', query.ratings.join(','));
+    if (query.withDescription) params.set('withDescription', 'true');
     if (query.sortBy) params.set('sortBy', query.sortBy);
     if (query.sortOrder) params.set('sortOrder', query.sortOrder);
 
@@ -239,9 +249,11 @@ export const reviewService = {
   },
 
   // 3.0 Fetch my reviews + delivered products awaiting review (GET /customer/reviews/me)
-  async getMyReviews(): Promise<
+  async getMyReviews(params?: { page?: number; limit?: number }): Promise<
     ApiResponse<{
       reviews: Review[];
+      /** Present when the server paginates (page/limit sent) */
+      pagination?: ProductReviewsResponse['pagination'];
       reviewableProducts: Array<{
         id: string;
         title: string;
@@ -253,7 +265,12 @@ export const reviewService = {
     }>
   > {
     try {
-      const res = await apiClient.get<ApiResponse<BackendReviewPage>>('/customer/reviews/me');
+      const qs = new URLSearchParams();
+      if (params?.page) qs.set('page', String(params.page));
+      if (params?.limit) qs.set('limit', String(params.limit));
+      const res = await apiClient.get<ApiResponse<BackendReviewPage>>(
+        qs.toString() ? `/customer/reviews/me?${qs.toString()}` : '/customer/reviews/me',
+      );
       if (res?.data) {
         const rawReviews = Array.isArray(res.data.reviews) ? res.data.reviews : [];
         const rawProducts = Array.isArray(res.data.reviewableProducts)
@@ -263,6 +280,7 @@ export const reviewService = {
           ...res,
           data: {
             reviews: rawReviews.map(mapBackendReviewToFrontend),
+            pagination: res.data.pagination,
             reviewableProducts: rawProducts.map((p) => ({
               id: p.id,
               title: p.title || '',
@@ -338,6 +356,8 @@ export const reviewService = {
     reviews: Review[];
     stats: ReviewStats;
     pagination: { total: number; page: number; limit: number; totalPages: number };
+    /** Absent on older servers */
+    counts?: OwnerReviewTabCounts;
   }>> {
     const params = new URLSearchParams();
     if (query.page) params.set('page', String(query.page));
@@ -375,6 +395,7 @@ export const reviewService = {
               limit: 20,
               totalPages: 1,
             },
+            counts: res.data.counts,
           },
         };
       }

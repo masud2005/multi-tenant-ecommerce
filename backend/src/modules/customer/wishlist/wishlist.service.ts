@@ -102,8 +102,8 @@ export class WishlistService {
    */
   async getWishlist(userIdOrCustomerId: string, query?: QueryWishlistDto) {
     const targetTenantId = await this.resolveTenantId(query?.tenantId);
-    const page = Number(query?.page) || 1;
-    const limit = Number(query?.limit) || 20;
+    const page = Math.max(1, Math.floor(Number(query?.page) || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(query?.limit) || 20)));
     const skip = (page - 1) * limit;
 
     const customerId = await this.resolveCustomerId(
@@ -120,10 +120,12 @@ export class WishlistService {
     }
 
     // ১. মোট উইশলিস্ট আইটেম গণনা
+    // Deleted products are excluded in the query itself, so total and pages stay exact
     const total = await this.prisma.wishlistItem.count({
       where: {
         customerId,
         tenantId: targetTenantId,
+        product: { deletedAt: null },
       },
     });
 
@@ -132,10 +134,11 @@ export class WishlistService {
       where: {
         customerId,
         tenantId: targetTenantId,
+        product: { deletedAt: null },
       },
       skip,
       take: limit,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       include: {
         product: {
           include: {
@@ -237,6 +240,35 @@ export class WishlistService {
       formattedData,
       meta,
       'Wishlist items retrieved successfully',
+    );
+  }
+
+  /**
+   * Every wished product id of the customer (newest first), for heart icons.
+   * Ids only, so it stays cheap even for long wishlists (capped at 1000).
+   */
+  async getWishlistIds(userIdOrCustomerId: string, tenantId?: string) {
+    const targetTenantId = await this.resolveTenantId(tenantId);
+    const customerId = await this.resolveCustomerId(
+      userIdOrCustomerId,
+      targetTenantId,
+    );
+    if (!customerId) {
+      return ResponseHelper.success([], 'No wishlist items found');
+    }
+    const rows = await this.prisma.wishlistItem.findMany({
+      where: {
+        customerId,
+        tenantId: targetTenantId,
+        product: { deletedAt: null },
+      },
+      select: { productId: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      take: 1000,
+    });
+    return ResponseHelper.success(
+      rows.map((r) => r.productId),
+      'Wishlist product ids retrieved successfully',
     );
   }
 

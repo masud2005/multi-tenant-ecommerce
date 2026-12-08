@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class QueryMediaDto {
   @ApiPropertyOptional({
@@ -25,10 +25,11 @@ export class QueryMediaDto {
   @Min(1)
   page?: number = 1;
 
-  @ApiPropertyOptional({ default: 30 })
+  @ApiPropertyOptional({ default: 30, maximum: 100 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100)
   limit?: number = 30;
 }

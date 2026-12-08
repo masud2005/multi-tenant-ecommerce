@@ -615,7 +615,17 @@ export class OrderService {
   }
 
   // Fetch all orders for a specific customer
-  async getCustomerOrders(userId: string, tenantId?: string) {
+  /**
+   * Order history of the signed-in customer.
+   * With `page`/`limit`: one page (newest first) and `meta` with tab counts.
+   * Without them: every order (legacy behaviour, kept for older clients).
+   * `group`: all | active | delivered | returns | cancelled.
+   */
+  async getCustomerOrders(
+    userId: string,
+    tenantId?: string,
+    opts: { page?: number; limit?: number; group?: string } = {},
+  ) {
     const resolvedTenantId = this.resolveTenantId(tenantId);
     const customerId = await this.resolveCustomerId(userId, resolvedTenantId);
 
@@ -626,42 +636,100 @@ export class OrderService {
     });
     const userEmail = user?.email;
 
-    // Step 1: Filter database by tenant and (customer ID or customer email)
-    // Step 2: Include items and delivery shipping address
-    // Step 3: Sort by creation date descending (newest to oldest)
-    const orders = await this.prisma.order.findMany({
-      where: {
-        tenantId: resolvedTenantId,
-        deletedAt: null,
-        ...(customerId || userEmail
-          ? {
-              OR: [
-                ...(customerId ? [{ customerId }] : []),
-                ...(userEmail
-                  ? [
-                      {
-                        email: {
-                          equals: userEmail,
-                          mode: 'insensitive' as const,
-                        },
+    // Orders of this customer: by customer ID or by account email
+    const ownerWhere: Prisma.OrderWhereInput = {
+      tenantId: resolvedTenantId,
+      deletedAt: null,
+      ...(customerId || userEmail
+        ? {
+            OR: [
+              ...(customerId ? [{ customerId }] : []),
+              ...(userEmail
+                ? [
+                    {
+                      email: {
+                        equals: userEmail,
+                        mode: 'insensitive' as const,
                       },
-                    ]
-                  : []),
-              ],
-            }
-          : { id: 'impossible_empty_match' }),
-      },
-      include: {
-        shippingAddress: true,
-        items: true,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
+                    },
+                  ]
+                : []),
+            ],
+          }
+        : { id: 'impossible_empty_match' }),
+    };
+
+    const groups: Record<string, OrderStatus[]> = {
+      active: [
+        OrderStatus.PENDING_PAYMENT,
+        OrderStatus.CONFIRMED,
+        OrderStatus.PROCESSING,
+        OrderStatus.PACKED,
+        OrderStatus.SHIPPED,
+        OrderStatus.OUT_FOR_DELIVERY,
+      ],
+      delivered: [OrderStatus.DELIVERED],
+      returns: [
+        OrderStatus.RETURN_REQUESTED,
+        OrderStatus.RETURNED,
+        OrderStatus.REFUNDED,
+        OrderStatus.PARTIALLY_REFUNDED,
+      ],
+      cancelled: [OrderStatus.CANCELLED, OrderStatus.FAILED],
+    };
+    const group = (opts.group || 'all').toLowerCase();
+    const where: Prisma.OrderWhereInput = groups[group]
+      ? { AND: [ownerWhere, { status: { in: groups[group] } }] }
+      : ownerWhere;
+
+    const paginate = opts.page !== undefined || opts.limit !== undefined;
+    const page = Math.max(1, Math.floor(Number(opts.page) || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(opts.limit) || 10)));
+
+    const [orders, total, byStatus] = await Promise.all([
+      this.prisma.order.findMany({
+        where,
+        include: {
+          shippingAddress: true,
+          items: true,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        ...(paginate ? { skip: (page - 1) * limit, take: limit } : {}),
+      }),
+      this.prisma.order.count({ where }),
+      this.prisma.order.groupBy({
+        by: ['status'],
+        where: ownerWhere,
+        _count: { _all: true },
+      }),
+    ]);
+
+    // Tab counts (ignore the selected tab)
+    const counts: Record<string, number> = {
+      all: 0,
+      active: 0,
+      delivered: 0,
+      returns: 0,
+      cancelled: 0,
+    };
+    byStatus.forEach((row) => {
+      counts.all += row._count._all;
+      for (const [key, statuses] of Object.entries(groups)) {
+        if (statuses.includes(row.status)) counts[key] += row._count._all;
+      }
     });
 
-    return ResponseHelper.success(
+    const meta = {
+      ...ResponseHelper.buildPaginationMeta(
+        total,
+        paginate ? page : 1,
+        paginate ? limit : Math.max(total, 1),
+      ),
+      counts,
+    };
+    return ResponseHelper.paginated(
       orders,
+      meta,
       'Customer orders retrieved successfully',
     );
   }

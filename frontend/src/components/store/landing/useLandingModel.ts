@@ -7,6 +7,7 @@ import { reviewService } from '@/services/review-service';
 import type { LandingConfig } from '@/lib/landing-config';
 import { MAX_HERO_SLIDES } from '@/lib/landing-config';
 import type { Product } from '@/types';
+import { productService } from '@/services/product-service';
 
 export interface LandingSlide {
   id: string;
@@ -50,14 +51,32 @@ function uniqueSlides(slides: LandingSlide[]) {
 export function useLandingModel(config?: LandingConfig) {
   const { tenant } = useTenant();
   const {
-    products,
     categories,
     collections,
     isStoreLoading,
-    isProductsLoading,
     isCategoriesLoading,
     isCollectionsLoading,
   } = useStore();
+
+  // Landing needs only a handful of products: ask the server for exactly those
+  const [popular, setPopular] = useState<Product[]>([]);
+  const [featured, setFeatured] = useState<Product[]>([]);
+  const [isProductsLoading, setIsProductsLoading] = useState(true);
+  useEffect(() => {
+    let mounted = true;
+    Promise.allSettled([
+      productService.listProducts({ sort: 'popular', limit: 4 }, true),
+      productService.listProducts({ sort: 'featured', limit: MAX_HERO_SLIDES }, true),
+    ]).then(([pop, feat]) => {
+      if (!mounted) return;
+      if (pop.status === 'fulfilled') setPopular(pop.value.items);
+      if (feat.status === 'fulfilled') setFeatured(feat.value.items);
+      setIsProductsLoading(false);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const [dbReviews, setDbReviews] = useState<LandingTestimonial[]>([]);
   const [isReviewsLoading, setIsReviewsLoading] = useState(true);
@@ -99,10 +118,7 @@ export function useLandingModel(config?: LandingConfig) {
 
   return useMemo(() => {
     // 1. Dynamic Published Products (Server-only)
-    const published = products.filter((product) => product.status === 'published');
-    const picks = [...published]
-      .sort((a, b) => (b.sold || 0) - (a.sold || 0))
-      .slice(0, 4);
+    const picks = popular;
 
     // 2. Dynamic Categories from Server (No fake mock items)
     const categoryLinks: LandingCategoryLink[] = categories
@@ -145,7 +161,7 @@ export function useLandingModel(config?: LandingConfig) {
         alt: collection.name,
       }));
 
-    const productSlides: LandingSlide[] = products
+    const productSlides: LandingSlide[] = featured
       .filter((product) => product.images && product.images[0])
       .slice(0, MAX_HERO_SLIDES)
       .map((product) => ({
@@ -166,7 +182,7 @@ export function useLandingModel(config?: LandingConfig) {
     const promoImage =
       (config?.promoImage || '').trim() ||
       collections.find((collection) => collection.image)?.image ||
-      products.find((product) => product.images && product.images[0])?.images[0] ||
+      featured.find((product) => product.images && product.images[0])?.images[0] ||
       '';
     const promoImageAlt =
       (config?.promoImageAlt || '').trim() ||
@@ -199,7 +215,8 @@ export function useLandingModel(config?: LandingConfig) {
     config?.heroSlides,
     config?.promoImage,
     config?.promoImageAlt,
-    products,
+    popular,
+    featured,
     categories,
     collections,
     dbReviews,

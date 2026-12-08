@@ -29,6 +29,18 @@ model Product {
   tags        String[] @default([])
   specs       Json?
 
+  // Manual display order (drag & drop), ascending
+  order Int @default(0)
+
+  // Listing helpers for server-side filtering & sorting.
+  // Maintained by database triggers (see migration add_product_listing_columns):
+  // never write these from application code.
+  effectivePrice Decimal @default(0) @db.Decimal(12, 2) // COALESCE(salePrice, price)
+  isOnSale       Boolean @default(false) // salePrice IS NOT NULL AND salePrice < price
+  availableStock Int     @default(0) // SUM(GREATEST(stock - reserved, 0)) of enabled, non-deleted variants
+  searchText     String  @default("") // lower(title, slug, shortDescription, tags) (migration add_product_search_columns)
+  tagsText       String  @default("") // lower(tags) joined by chr(31), for "tag contains" rules
+
   // Relations
   categoryId    String
   subcategoryId String?
@@ -56,6 +68,9 @@ model Product {
   @@index([tenantId, categoryId])
   @@index([tenantId, createdAt(sort: Desc)])
   @@index([tenantId, deletedAt])
+  @@index([tenantId, order])
+  @@index([tenantId, status, effectivePrice])
+  @@index([tenantId, status, sold])
   @@map("products")
 }
 

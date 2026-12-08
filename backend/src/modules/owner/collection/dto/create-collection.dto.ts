@@ -1,6 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsEnum,
@@ -152,4 +154,35 @@ export class CreateCollectionDto {
   @IsDateString()
   @IsOptional()
   endsAt?: string;
+
+  @ApiProperty({
+    type: [String],
+    required: false,
+    description:
+      'Manual collections only: the complete list of product ids, in display order. Replaces the current list. Leave out to keep it unchanged.',
+  })
+  @Transform(({ value }: { value: unknown }) => {
+    // Multipart forms send a JSON string or a comma separated list
+    if (typeof value === 'string') {
+      const v = value.trim();
+      if (v === '') return [];
+      if (v.startsWith('[')) {
+        try {
+          return parseJson(v);
+        } catch {
+          return value;
+        }
+      }
+      return v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    return value;
+  })
+  @IsArray()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  @IsOptional()
+  productIds?: string[];
 }

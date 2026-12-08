@@ -33,8 +33,13 @@ export const brandService = {
     return await apiClient.patch<ApiResponse<BrandResponseData>>(`/owner/brands/${idOrSlug}`, payload);
   },
 
-  // Soft delete brand
+  // Permanently delete brand
   async deleteBrand(idOrSlug: string): Promise<ApiResponse<null>> {
     return await apiClient.delete<ApiResponse<null>>(`/owner/brands/${idOrSlug}`);
+  },
+
+  // Save drag & drop order (ids or slugs, top to bottom)
+  async reorderBrands(ids: string[]): Promise<ApiResponse<{ updated: number }>> {
+    return await apiClient.patch<ApiResponse<{ updated: number }>>('/owner/brands/reorder', { ids });
   },
 };

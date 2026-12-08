@@ -111,6 +111,24 @@ export function ProductDetailView({ slug }: { slug: string }) {
 
   const product = listProduct ?? (fetchedProduct?.slug === slug ? fetchedProduct : undefined);
 
+  // "You may also like": a few products from the same category, from the server
+  const productId = product?.id;
+  const productCategory = product?.category;
+  const [related, setRelated] = useState<Product[]>([]);
+  useEffect(() => {
+    if (!productId || !productCategory) return;
+    const controller = new AbortController();
+    productService
+      .listProducts({ category: productCategory, limit: 5 }, true, { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setRelated(res.items.filter((p) => p.id !== productId).slice(0, 4));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [productId, productCategory]);
+
   useEffect(() => {
     if (product?.title && typeof document !== 'undefined') {
       const brand = storeName || 'Store';
@@ -245,14 +263,6 @@ export function ProductDetailView({ slug }: { slug: string }) {
   const off = discountPercent(product);
   const galleryImages = product.images.filter((src) => Boolean(src?.trim()));
 
-  const related = products
-    .filter(
-      (p) =>
-        p.id !== product.id &&
-        p.status === 'published' &&
-        p.category === product.category
-    )
-    .slice(0, 4);
   const recent = recentlyViewed
     .filter((id) => id !== product.id)
     .map((id) => products.find((p) => p.id === id)!)

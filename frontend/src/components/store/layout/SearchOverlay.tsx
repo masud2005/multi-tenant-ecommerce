@@ -6,7 +6,9 @@ import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import { SearchIcon, XIcon, ClockIcon, TrendingUpIcon } from 'lucide-react';
 import { useStore } from '@/contexts/StoreContext';
-import { searchProducts } from '@/utils/search';
+import { productService } from '@/services/product-service';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import type { Product } from '@/types';
 import { productPrice } from '@/utils/pricing';
 import { formatBDT } from '@/utils/format';
 import { analyticsService } from '@/services/analytics-service';
@@ -30,10 +32,34 @@ export function SearchOverlay() {
     setQ('');
   }, [searchOpen, setSearchOpen]);
 
-  const { results, suggestion } = useMemo(
-    () => searchProducts(live, q),
-    [live, q]
-  );
+  // Live results come from the server (search, synonyms and typo correction)
+  const term = useDebouncedValue(q.trim(), 250);
+  const [found, setFound] = useState<{
+    term: string;
+    items: Product[];
+    total: number;
+    suggestion: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!searchOpen || !term) return;
+    const controller = new AbortController();
+    productService
+      .listProducts({ search: term, limit: 8, sort: 'relevance' }, true, {
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setFound({ term, items: res.items, total: res.meta.total, suggestion: res.suggestion });
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [searchOpen, term]);
+  // Only show results that belong to what is typed now
+  const current = found && term && found.term === term ? found : null;
+  const results = current?.items ?? [];
+  const resultsTotal = current?.total ?? 0;
+  const suggestion = current?.suggestion ?? null;
 
   const liveSearches = useMemo(() => {
     if (categories && categories.length > 0) {
@@ -245,6 +271,10 @@ export function SearchOverlay() {
                           </Link>
                         ))}
                       </div>
+                    ) : !current ? (
+                      <div className="py-8 text-center text-sm text-ink-muted" aria-live="polite">
+                        Searching…
+                      </div>
                     ) : (
                       <div className="py-8 text-center text-ink-muted">
                         <p className="text-sm">No products found for “{q}”</p>
@@ -254,14 +284,14 @@ export function SearchOverlay() {
                       </div>
                     )}
 
-                    {results.length > 8 && (
+                    {resultsTotal > 8 && (
                       <div className="mt-6 text-center">
                         <button
                           type="button"
                           onClick={() => go(q)}
                           className="rounded-md border border-line-strong px-4 py-2 text-sm font-medium text-ink hover:bg-subtle cursor-pointer"
                         >
-                          View all {results.length} results
+                          View all {resultsTotal} results
                         </button>
                       </div>
                     )}

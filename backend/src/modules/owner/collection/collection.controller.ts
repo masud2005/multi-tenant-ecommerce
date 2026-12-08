@@ -23,6 +23,7 @@ import {
 import { CollectionService } from './collection.service';
 import { CreateCollectionDto } from './dto/create-collection.dto';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
+import { ReorderDto } from '../../../common/dto/reorder.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -88,6 +89,27 @@ export class CollectionController {
     @CurrentUser() user?: AuthUser,
   ) {
     return this.collectionService.findOne(idOrSlug, user?.tenantId);
+  }
+
+  // Must be declared before ':id' so "reorder" is not taken as an id
+  @Patch('reorder')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Save the drag & drop display order of collections',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Collection order saved successfully',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'List is stale or contains unknown collections',
+  })
+  async reorder(@Body() dto: ReorderDto, @CurrentUser() user?: AuthUser) {
+    return this.collectionService.reorder(dto.ids, user?.tenantId);
   }
 
   @Patch(':id')

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangleIcon,
@@ -18,6 +18,8 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { ProductCard } from '@/components/store/product';
 import { SectionHeading } from '@/components/store/shared';
 import { formatBDT } from '@/utils/format';
+import { productService } from '@/services/product-service';
+import type { Product } from '@/types';
 
 function CartSkeleton() {
   return (
@@ -52,7 +54,6 @@ export default function CartPage() {
     toggleSaveForLater,
     changeVariant,
     user,
-    products,
     cart,
     isCartLoading,
     isProductsLoading,
@@ -65,14 +66,21 @@ export default function CartPage() {
     (cart.length > 0 && active.length === 0 && saved.length === 0);
 
   const inCartIds = active.map((l) => l.product.id);
-  const recommendations = products
-    .filter(
-      (p) =>
-        p.status === 'published' &&
-        !inCartIds.includes(p.id) &&
-        p.category === 'accessories'
-    )
-    .slice(0, 4);
+  // A few accessories from the server (not the whole catalog)
+  const [accessories, setAccessories] = useState<Product[]>([]);
+  useEffect(() => {
+    let active = true;
+    productService
+      .listProducts({ category: 'accessories', limit: 8 }, true)
+      .then((res) => {
+        if (active) setAccessories(res.items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  const recommendations = accessories.filter((p) => !inCartIds.includes(p.id)).slice(0, 4);
   const blocked = active.some((l) => l.issue === 'out_of_stock');
 
   if (isBootstrapping) {

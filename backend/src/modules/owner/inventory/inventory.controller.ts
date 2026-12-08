@@ -15,7 +15,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { InventoryService } from './inventory.service';
-import { QueryInventoryDto } from './dto/query-inventory.dto';
+import {
+  QueryInventoryDto,
+  QueryStockMovementsDto,
+} from './dto/query-inventory.dto';
 import { AdjustStockDto } from './dto/adjust-stock.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -64,19 +67,18 @@ export class InventoryController {
 
   @Get('movements')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'List recent stock movement ledger entries' })
+  @ApiOperation({
+    summary: 'List stock movement ledger entries (paginated: page, limit, search)',
+  })
   @ApiResponse({
     status: 200,
     description: 'Stock movements retrieved successfully',
   })
   async getMovements(
-    @Query('limit') limit?: string,
+    @Query() query: QueryStockMovementsDto,
     @CurrentUser() user?: AuthUser,
   ) {
-    return this.inventoryService.getMovements(
-      user?.tenantId,
-      limit ? Number(limit) : 100,
-    );
+    return this.inventoryService.getMovements(user?.tenantId, query);
   }
 
   @Post('adjust')
