@@ -106,7 +106,7 @@ export function CategoryLinks({
     <div
       className={
         layout === 'grid'
-          ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5'
+          ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6'
           : 'flex gap-4 overflow-x-auto pb-1'
       }
     >
