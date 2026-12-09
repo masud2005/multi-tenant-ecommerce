@@ -123,7 +123,6 @@ export function useLandingModel(config?: LandingConfig) {
     // 2. Dynamic Categories from Server (No fake mock items)
     const categoryLinks: LandingCategoryLink[] = categories
       .filter((category) => category.name && category.key.toLowerCase() !== 'sale')
-      .slice(0, 5)
       .map((category) => ({
         id: category.key,
         name: category.name,

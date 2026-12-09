@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, ChevronLeft, ChevronRight, Quote } from 'lucide-react';
+import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Quote } from 'lucide-react';
 import {
   resolveDesign,
   type LandingConfig,
@@ -192,17 +192,19 @@ function HeroSection({ config, model, design }: SectionProps) {
 // ==========================================
 // 2. CATEGORIES SECTION & SKELETON
 // ==========================================
+const MAX_VISIBLE_CATEGORIES = 6;
+
 function CategoriesSkeleton({ layout }: { layout: 'grid' | 'strip' }) {
   return (
     <section className="mx-auto mt-12 max-w-7xl px-4 sm:px-6 lg:px-8" aria-label="Loading categories">
       <div
         className={
           layout === 'grid'
-            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5'
+            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6'
             : 'flex gap-4 overflow-x-auto pb-1'
         }
       >
-        {Array.from({ length: 5 }).map((_, i) => (
+        {Array.from({ length: MAX_VISIBLE_CATEGORIES }).map((_, i) => (
           <div key={i} className={cn('min-w-0 animate-pulse', layout === 'strip' && 'w-44 shrink-0')}>
             <div className="aspect-[4/3] w-full rounded-lg bg-subtle border border-line/40" />
             <div className="mt-3 h-4 w-2/3 rounded bg-subtle" />
@@ -214,6 +216,7 @@ function CategoriesSkeleton({ layout }: { layout: 'grid' | 'strip' }) {
 }
 
 function CategoriesSection({ model, design }: SectionProps) {
+  const [showAll, setShowAll] = useState(false);
   const layout = design === 'strip' ? 'strip' : 'grid';
 
   if (model.isCategoriesLoading) {
@@ -225,9 +228,36 @@ function CategoriesSection({ model, design }: SectionProps) {
     return null;
   }
 
+  const hasMore = model.categoryLinks.length > MAX_VISIBLE_CATEGORIES;
+  const visibleCategories =
+    showAll || !hasMore ? model.categoryLinks : model.categoryLinks.slice(0, MAX_VISIBLE_CATEGORIES);
+
   return (
     <section className="mx-auto mt-12 max-w-7xl px-4 sm:px-6 lg:px-8" aria-label="Shop by category">
-      <CategoryLinks categories={model.categoryLinks} layout={layout} />
+      {hasMore && (
+        <div className="mb-5 flex items-center justify-between gap-4">
+          <Eyebrow>Shop by Category</Eyebrow>
+          <button
+            type="button"
+            onClick={() => setShowAll((prev) => !prev)}
+            aria-expanded={showAll}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-subtle"
+          >
+            {showAll ? (
+              <>
+                Show Less
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden />
+              </>
+            ) : (
+              <>
+                See All Categories ({model.categoryLinks.length})
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+              </>
+            )}
+          </button>
+        </div>
+      )}
+      <CategoryLinks categories={visibleCategories} layout={layout} />
     </section>
   );
 }
