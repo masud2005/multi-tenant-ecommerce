@@ -54,6 +54,104 @@ export interface BulkMediaUploadResult {
   failedCount: number;
 }
 
+interface SignedUploadParams {
+  uploadUrl: string;
+  apiKey: string;
+  timestamp: number;
+  signature: string;
+  folder: string;
+  publicId: string;
+  tags?: string;
+}
+
+interface CloudinaryUploadResponse {
+  secure_url?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  error?: { message?: string };
+}
+
+async function uploadDirect(
+  files: File[],
+  alt?: string,
+): Promise<BulkMediaUploadResult> {
+  const trimmedAlt = alt?.trim() || undefined;
+
+  // 1) Ask our API to validate + sign (tiny JSON request)
+  const signRes = await apiClient.post<
+    ApiResponse<{ signatures: SignedUploadParams[] }>
+  >('/owner/media/upload/sign', {
+    files: files.map((f) => ({ name: f.name, type: f.type, size: f.size })),
+  });
+  const signatures = signRes.data.signatures;
+
+  // 2) Upload each file straight to Cloudinary
+  const failed: Array<{ name: string; reason: string }> = [];
+  const items: Array<{
+    name: string;
+    url: string;
+    bytes: number;
+    width?: number;
+    height?: number;
+    alt?: string;
+  }> = [];
+
+  await Promise.all(
+    files.map(async (file, i) => {
+      const sig = signatures[i];
+      try {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('api_key', sig.apiKey);
+        form.append('timestamp', String(sig.timestamp));
+        form.append('signature', sig.signature);
+        form.append('folder', sig.folder);
+        form.append('public_id', sig.publicId);
+        if (sig.tags) form.append('tags', sig.tags);
+
+        const res = await fetch(sig.uploadUrl, { method: 'POST', body: form });
+        const json = (await res.json().catch(() => ({}))) as CloudinaryUploadResponse;
+        if (!res.ok || !json.secure_url) {
+          throw new Error(json.error?.message || 'Cloud upload failed');
+        }
+        items.push({
+          name: file.name,
+          url: json.secure_url,
+          bytes: json.bytes ?? file.size,
+          width: json.width,
+          height: json.height,
+          alt: trimmedAlt,
+        });
+      } catch (err) {
+        failed.push({
+          name: file.name,
+          reason: err instanceof Error ? err.message : 'Upload failed',
+        });
+      }
+    }),
+  );
+
+  // 3) Register successful uploads in the media library
+  let uploaded: MediaAsset[] = [];
+  if (items.length > 0) {
+    const reg = await apiClient.post<ApiResponse<BulkMediaUploadResult>>(
+      '/owner/media/upload/register',
+      { items },
+    );
+    uploaded = reg.data.uploaded ?? [];
+    failed.push(...(reg.data.failed ?? []));
+  }
+
+  return {
+    uploaded,
+    failed,
+    totalReceived: files.length,
+    uploadedCount: uploaded.length,
+    failedCount: failed.length,
+  };
+}
+
 export const mediaService = {
   // List media assets
   async getMedia(params?: QueryMediaParams): Promise<ApiResponse<MediaResponseData>> {
@@ -76,34 +174,25 @@ export const mediaService = {
     return await apiClient.get<ApiResponse<MediaResponseData>>(endpoint);
   },
 
-  // Upload image file to Cloudinary and register in media library
+  // Upload one image: browser -> Cloudinary directly, then register in media library
   async uploadFile(
     file: File,
     options?: { alt?: string },
   ): Promise<ApiResponse<MediaAsset>> {
-    const formData = new FormData();
-    formData.append('file', file);
-    if (options?.alt?.trim()) {
-      formData.append('alt', options.alt.trim());
+    const res = await uploadDirect([file], options?.alt);
+    const asset = res.uploaded[0];
+    if (!asset) {
+      throw new Error(res.failed[0]?.reason || 'Upload failed');
     }
-    return await apiClient.post<ApiResponse<MediaAsset>>(
-      '/owner/media/upload',
-      formData,
-    );
+    return { success: true, data: asset, message: 'Image uploaded successfully' };
   },
 
-  // Bulk upload multiple image files to Cloudinary and register in media library
+  // Bulk upload: browser -> Cloudinary directly (avoids serverless body-size limits)
   async uploadFilesBulk(
     files: File[],
   ): Promise<ApiResponse<BulkMediaUploadResult>> {
-    const formData = new FormData();
-    files.forEach((file) => {
-      formData.append('files', file);
-    });
-    return await apiClient.post<ApiResponse<BulkMediaUploadResult>>(
-      '/owner/media/upload/bulk',
-      formData,
-    );
+    const data = await uploadDirect(files);
+    return { success: true, data };
   },
 
   // Save new media asset record

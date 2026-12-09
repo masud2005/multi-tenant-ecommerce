@@ -10,6 +10,7 @@ import { StorageService } from '../../../shared/storage/storage.service';
 import { QueryMediaDto } from './dto/query-media.dto';
 import { CreateMediaDto } from './dto/create-media.dto';
 import { UpdateMediaDto } from './dto/update-media.dto';
+import { RegisterUploadsDto, SignUploadDto } from './dto/direct-upload.dto';
 import { ResponseHelper } from '../../../common/helpers/response.helper';
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
@@ -383,6 +384,111 @@ export class MediaService {
         uploaded,
         failed,
         totalReceived: files.length,
+        uploadedCount: uploaded.length,
+        failedCount: failed.length,
+      },
+      failed.length > 0
+        ? `${uploaded.length} uploaded, ${failed.length} failed`
+        : `${uploaded.length} image${uploaded.length > 1 ? 's' : ''} uploaded successfully`,
+    );
+  }
+
+  private async getTenantFolder(tenantId?: string) {
+    const targetTenantId = await this.resolveTenantId(tenantId);
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: targetTenantId },
+      select: { id: true, slug: true },
+    });
+    if (!tenant) {
+      throw new NotFoundException('Store tenant context not found');
+    }
+    const key = tenant.slug || tenant.id;
+    return { tenantId: tenant.id, key, folder: `store/${key}/media` };
+  }
+
+  /**
+   * Step 1 of direct upload: validate files and hand back signed Cloudinary params
+   * so the browser uploads straight to Cloudinary (no file bytes through this API).
+   */
+  async createUploadSignatures(dto: SignUploadDto, tenantId?: string) {
+    const { key, folder } = await this.getTenantFolder(tenantId);
+
+    const signatures = dto.files.map((file, idx) => {
+      if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+        throw new BadRequestException(
+          `${file.name}: only PNG, JPG, WebP, AVIF, or GIF images are allowed`,
+        );
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        throw new BadRequestException(`${file.name}: image must be under 15MB`);
+      }
+      const baseName = (file.name || 'image')
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9-_]+/g, '-')
+        .replace(/-+/g, '-')
+        .slice(0, 60)
+        .replace(/^-|-$/g, '');
+      return this.storageService.createSignedUploadParams({
+        folder,
+        publicId: `${baseName || 'image'}-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        tags: ['media-library', key],
+      });
+    });
+
+    return ResponseHelper.success({ signatures }, 'Upload signatures created');
+  }
+
+  /**
+   * Step 2 of direct upload: record assets the browser already uploaded to Cloudinary.
+   * URLs must point at this tenant's own Cloudinary folder.
+   */
+  async registerUploads(dto: RegisterUploadsDto, tenantId?: string) {
+    const { tenantId: targetTenantId, folder } =
+      await this.getTenantFolder(tenantId);
+    const cloudName = this.storageService.getCloudName();
+    const prefix = `https://res.cloudinary.com/${cloudName}/image/upload/`;
+
+    const uploaded: Awaited<
+      ReturnType<typeof this.prisma.mediaAsset.create>
+    >[] = [];
+    const failed: Array<{ name: string; reason: string }> = [];
+
+    for (const item of dto.items) {
+      try {
+        if (!item.url.startsWith(prefix) || !item.url.includes(`/${folder}/`)) {
+          throw new BadRequestException('Invalid image location');
+        }
+        if (item.bytes > MAX_UPLOAD_BYTES) {
+          await this.storageService.deleteFile(item.url).catch(() => {});
+          throw new BadRequestException('Image must be under 15MB');
+        }
+        const sizeKb = Math.max(1, Math.round(item.bytes / 1024));
+        const asset = await this.prisma.mediaAsset.create({
+          data: {
+            tenantId: targetTenantId,
+            name: item.name,
+            url: item.url,
+            size: `${sizeKb} KB`,
+            dimensions:
+              item.width && item.height ? `${item.width}×${item.height}` : null,
+            alt: item.alt?.trim() || null,
+          },
+        });
+        uploaded.push(asset);
+      } catch (error: unknown) {
+        failed.push({
+          name: item.name,
+          reason:
+            error instanceof Error ? error.message : 'Registration failed',
+        });
+      }
+    }
+
+    return ResponseHelper.created(
+      {
+        uploaded,
+        failed,
+        totalReceived: dto.items.length,
         uploadedCount: uploaded.length,
         failedCount: failed.length,
       },
