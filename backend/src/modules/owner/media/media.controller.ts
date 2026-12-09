@@ -28,6 +28,7 @@ import { QueryMediaDto } from './dto/query-media.dto';
 import { CreateMediaDto } from './dto/create-media.dto';
 import { UpdateMediaDto } from './dto/update-media.dto';
 import { BulkDeleteMediaDto } from './dto/bulk-delete-media.dto';
+import { RegisterUploadsDto, SignUploadDto } from './dto/direct-upload.dto';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { TenantRbacGuard } from '../../../common/guards/tenant-rbac.guard';
 import { RbacPermission } from '../../../common/decorators/rbac.decorator';
@@ -86,6 +87,31 @@ export class MediaController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.mediaService.uploadMediaFile(file, alt, user.tenantId);
+  }
+
+  @Post('upload/sign')
+  @RbacPermission('media', 'create')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Get signed params for direct browser-to-Cloudinary upload',
+  })
+  @ApiResponse({ status: 200, description: 'Signatures created' })
+  async signUploads(@Body() dto: SignUploadDto, @CurrentUser() user: AuthUser) {
+    return this.mediaService.createUploadSignatures(dto, user.tenantId);
+  }
+
+  @Post('upload/register')
+  @RbacPermission('media', 'create')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Register images already uploaded directly to Cloudinary',
+  })
+  @ApiResponse({ status: 201, description: 'Images registered' })
+  async registerUploads(
+    @Body() dto: RegisterUploadsDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.mediaService.registerUploads(dto, user.tenantId);
   }
 
   @Post('upload/bulk')
