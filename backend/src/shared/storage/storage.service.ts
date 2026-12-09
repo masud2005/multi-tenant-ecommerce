@@ -57,6 +57,51 @@ export class StorageService implements OnModuleInit {
     );
   }
 
+  /**
+   * Builds a signed parameter set so a browser can upload straight to Cloudinary
+   * (bypasses serverless request-body limits). The API secret never leaves the server.
+   */
+  createSignedUploadParams(params: {
+    folder: string;
+    publicId: string;
+    tags?: string[];
+  }): {
+    uploadUrl: string;
+    apiKey: string;
+    timestamp: number;
+    signature: string;
+    folder: string;
+    publicId: string;
+    tags?: string;
+  } {
+    this.ensureConfigured();
+    const timestamp = Math.round(Date.now() / 1000);
+    const tags = params.tags?.length ? params.tags.join(',') : undefined;
+    const toSign: Record<string, string | number> = {
+      folder: params.folder,
+      public_id: params.publicId,
+      timestamp,
+    };
+    if (tags) toSign.tags = tags;
+
+    const apiSecret = this.configService.get<string>('cloudinary.apiSecret')!;
+    const signature = cloudinary.utils.api_sign_request(toSign, apiSecret);
+
+    return {
+      uploadUrl: `https://api.cloudinary.com/v1_1/${this.getCloudName()}/image/upload`,
+      apiKey: this.configService.get<string>('cloudinary.apiKey')!,
+      timestamp,
+      signature,
+      folder: params.folder,
+      publicId: params.publicId,
+      tags,
+    };
+  }
+
+  getCloudName(): string {
+    return this.configService.get<string>('cloudinary.cloudName') ?? '';
+  }
+
   async uploadFile(
     file: Express.Multer.File | Buffer | string,
     options?: UploadOptions,
